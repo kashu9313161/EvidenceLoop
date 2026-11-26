@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import mimetypes
 import os
 import re
 import shutil
@@ -31,12 +32,14 @@ from analysis.pipeline import AnalysisError
 from analysis.understanding import explain
 from analysis.understanding.explain import ExplainError
 from analysis.understanding.report import ReportError, load_report, run_full_analysis
+from api import auth
 from core import config
 from core.textio import decode_text
 from ingestion.rules import source_rules
 from ingestion.service import (
     IngestionError,
     NeedsScope,
+    PrivateRepository,
     ingest_folder,
     ingest_github_repository,
     ingest_zip_path,
@@ -59,6 +62,11 @@ from storage.database import (
 )
 
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
+# Python's MIME table comes from the OS; Windows often lacks these, and the app is served with
+# `nosniff`, so the built assets must carry their real types.
+for _type, _ext in (("image/webp", ".webp"), ("image/avif", ".avif"),
+                    ("font/woff2", ".woff2"), ("text/javascript", ".js")):
+    mimetypes.add_type(_type, _ext)
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_BYTES = config.MAX_UPLOAD_BYTES  # a ZIP or a folder, streamed to a temp file
 UPLOAD_CHUNK_BYTES = 1024 * 1024
@@ -130,7 +138,7 @@ def content_security_policy() -> str:
         "default-src 'self'",
         f"script-src {scripts}",
         "style-src 'self' 'unsafe-inline'",  # React and the code highlighter set style attributes
-        "img-src 'self' data: blob:",
+        "img-src 'self' data: blob: https://avatars.githubusercontent.com",  # GitHub avatars
         "font-src 'self' data:",
         "connect-src 'self'",
         "object-src 'none'",
@@ -166,6 +174,22 @@ async def security_headers(request: Request, call_next):
 
 
 @app.middleware("http")
+async def signed_in_user(request: Request, call_next):
+    """With sign-in on: who is signed in (for private snapshots), and a CSRF token on every
+    change a signed-in browser sends. Without a session, or with sign-in off, nothing changes."""
+    session = auth.session_for(request) if auth.auth_enabled() else None
+    if session and request.method not in SAFE_METHODS and request.url.path.startswith("/api/") \
+            and not auth.csrf_ok(request, session):
+        return JSONResponse({"detail": "Missing or wrong CSRF token. Reload the page and try "
+                                       "again."}, status_code=403)
+    marker = auth.current_user_id.set(session["user_id"] if session else None)
+    try:
+        return await call_next(request)
+    finally:
+        auth.current_user_id.reset(marker)
+
+
+@app.middleware("http")
 async def local_requests_only(request: Request, call_next):
     """This server holds the code of every analysed repository and has no login, so:
     - answer only to its own host names, which stops DNS rebinding (a web page whose domain
@@ -186,8 +210,11 @@ async def local_requests_only(request: Request, call_next):
         return JSONResponse({"detail": "Requests from other sites are not accepted."},
                             status_code=403)
     site = request.headers.get("sec-fetch-site")
+    # GitHub's redirect back after sign-in and a link in an email arrive from another site;
+    # those two check their own state or single-use token.
+    arrival = request.method == "GET" and request.url.path in auth.CROSS_SITE_GET_PATHS
     if request.url.path.startswith("/api/") and site is not None \
-            and site not in OWN_FETCH_SITES and not dev:
+            and site not in OWN_FETCH_SITES and not dev and not arrival:
         return JSONResponse({"detail": "Requests from other sites are not accepted."},
                             status_code=403)
     return await call_next(request)
@@ -196,6 +223,8 @@ async def local_requests_only(request: Request, call_next):
 # Registered last, so it is the outermost layer and its headers reach every response, the
 # host and origin refusals above included.
 app.middleware("http")(security_headers)
+app.include_router(auth.router)
+app.include_router(auth.me_router)
 
 
 # --------------------------------------------------------------------------- jobs
@@ -318,11 +347,16 @@ class AnalyzeRequest(BaseModel):
     scope: str | None = None
 
 
+PRIVATE_SIGN_IN = ("This repository is private. Sign in with GitHub and tick “Include private "
+                   "repositories” to analyse it.")
+PRIVATE_RECONNECT = ("This repository is private. Sign out, then sign in with GitHub again with "
+                     "“Include private repositories” ticked.")
+
+
 @app.post("/api/analyze")
-def analyze(request: AnalyzeRequest) -> dict:
+def analyze(request: AnalyzeRequest, http: Request) -> dict:
     if request.snapshot_id:
-        if get_snapshot(request.snapshot_id) is None:
-            raise HTTPException(404, UNKNOWN_REPOSITORY)
+        _require_snapshot(request.snapshot_id)
         snapshot_id = request.snapshot_id
         # An explicit re-run: analyse again even though a report exists.
         job = _start(snapshot_id,
@@ -337,8 +371,22 @@ def analyze(request: AnalyzeRequest) -> dict:
         except IngestionError:
             pass  # the job reports the error, so the page shows one message either way
         scope = request.scope
-        job = _start(url, lambda on_plan: ingest_github_repository(url, scope=scope,
-                                                                   on_plan=on_plan))
+        # Signed in with GitHub: the user's token (their rate limit, their private repositories).
+        session = auth.session_for(http)
+        user_id = session["user_id"] if session else None
+        token = auth.github_token_for(user_id) if session and session["github"] else None
+        private_advice = None
+        if auth.auth_enabled():
+            private_advice = PRIVATE_RECONNECT if token else PRIVATE_SIGN_IN
+
+        def ingest(on_plan):
+            try:
+                return ingest_github_repository(url, scope=scope, on_plan=on_plan,
+                                                token=token, user_id=user_id)
+            except PrivateRepository as exc:
+                raise IngestionError(private_advice or str(exc)) from exc
+
+        job = _start(url, ingest)
     else:
         raise HTTPException(422, "Give a GitHub URL (or owner/repo) to analyze.")
     return asdict(job)
@@ -461,7 +509,10 @@ def health() -> dict:
 @app.get("/api/repos")
 def repos() -> list[dict]:
     out = []
+    me = auth.current_user_id.get()
     for row in list_snapshots():
+        if row["owner_user_id"] and row["owner_user_id"] != me:
+            continue  # someone else's private repository
         report = load_report(row["snapshot_id"])
         entry = {
             "snapshot_id": row["snapshot_id"], "name": row["name"], "owner": row["owner"],
@@ -483,6 +534,10 @@ def repos() -> list[dict]:
 
 def _require_snapshot(snapshot_id: str):
     snapshot = get_snapshot(snapshot_id)
+    # A private repository's snapshot exists only for the user who analysed it.
+    if snapshot is not None and snapshot["owner_user_id"] \
+            and snapshot["owner_user_id"] != auth.current_user_id.get():
+        snapshot = None
     if snapshot is None:
         raise HTTPException(404, UNKNOWN_REPOSITORY)
     return snapshot

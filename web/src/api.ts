@@ -290,6 +290,26 @@ export interface IngestConfig {
   limits: { source_files: number; source_bytes: number; upload_bytes: number }
 }
 
+export interface MeUser {
+  id: string
+  email: string | null
+  name: string | null
+  avatar_url: string | null
+  github_login: string | null
+  /** Signed in with GitHub with "include private repositories". */
+  private_repos: boolean
+  settings: { theme?: 'dark' | 'light' }
+}
+
+/** Who is signed in. With sign-in off (the default for local use) `auth_enabled` is false and
+ * no sign-in UI shows. A GitHub token is never part of this. */
+export interface Me {
+  auth_enabled: boolean
+  github_enabled: boolean
+  user: MeUser | null
+  csrf: string | null
+}
+
 export interface Job {
   id: string
   source: string
@@ -507,7 +527,19 @@ export interface SearchResult {
   content: { relative_path: string; snippet: string }[]
 }
 
+/** The signed-in session's CSRF token (from /api/me), sent with every change. */
+let csrfToken: string | null = null
+export function setCsrfToken(token: string | null) {
+  csrfToken = token
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (csrfToken && method !== 'GET' && method !== 'HEAD') {
+    const headers = new Headers(init?.headers)
+    headers.set('X-CSRF-Token', csrfToken)
+    init = { ...init, headers }
+  }
   const response = await fetch(url, init)
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
@@ -563,6 +595,20 @@ export const api = {
     return request<Job>('/api/analyze/folder', { method: 'POST', body })
   },
   config: () => request<IngestConfig>('/api/config'),
+  me: () => request<Me>('/api/me'),
+  magicLink: (email: string, next: string) =>
+    request<{ sent: boolean; email: string }>('/api/auth/magic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, next }),
+    }),
+  signOut: () => request<{ signed_out: boolean }>('/api/auth/signout', { method: 'POST' }),
+  saveSettings: (settings: { theme: 'dark' | 'light' }) =>
+    request<{ settings: MeUser['settings'] }>('/api/me/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }),
   job: (id: string) => request<Job>(`/api/jobs/${q(id)}`),
   /** Ask a question: lookups use no AI; open questions are answered with checked claims. */
   ask: (snapshot: string, question: string) =>

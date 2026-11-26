@@ -41,6 +41,13 @@ MANIFEST_NAMES = {
 ENTRY_STEMS = {"main", "app", "cli", "manage", "__main__", "wsgi", "asgi", "server", "index"}
 
 
+class PrivateRepository(IngestionError):
+    """The repository is private and no signed-in user's token can read it."""
+
+    def __init__(self) -> None:
+        super().__init__("Only public repositories are supported.")
+
+
 class NeedsScope(IngestionError):
     """The repository's source is over the limits: the person picks a folder (or "anyway")."""
 
@@ -271,9 +278,10 @@ def build_plan(entries: list[Entry], *, owner: str | None = None, name: str = ""
 # --------------------------------------------------------------------------- GitHub API
 
 
-def github_headers() -> dict[str, str]:
+def github_headers(token: str | None = None) -> dict[str, str]:
+    """`token` is a signed-in user's GitHub token; without one, GITHUB_TOKEN (if set)."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "EvidenceLoop-Local"}
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = token or os.environ.get("GITHUB_TOKEN", "").strip()
     if token:  # optional: 5,000 API requests an hour instead of 60
         headers["Authorization"] = f"Bearer {token}"
     return headers
@@ -283,9 +291,10 @@ def has_token() -> bool:
     return bool(os.environ.get("GITHUB_TOKEN", "").strip())
 
 
-def open_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+def open_client(transport: httpx.BaseTransport | None = None,
+                token: str | None = None) -> httpx.Client:
     return httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True,
-                        headers=github_headers(), transport=transport)
+                        headers=github_headers(token), transport=transport)
 
 
 def github_refusal(response: httpx.Response, token: bool) -> str:
@@ -337,12 +346,15 @@ def _get_json(client: httpx.Client, path: str) -> dict:
     return response.json()
 
 
-def resolve_commit(client: httpx.Client, owner: str, name: str) -> tuple[dict, str]:
-    """The repository's metadata and the commit SHA its default branch points at."""
+def resolve_commit(client: httpx.Client, owner: str, name: str,
+                   allow_private: bool = False) -> tuple[dict, str]:
+    """The repository's metadata and the commit SHA its default branch points at. A private
+    repository is allowed only when the client carries a signed-in user's token."""
     with github_errors():
         metadata = _get_json(client, f"/repos/{owner}/{name}")
-        if metadata.get("private") is not False:
-            raise IngestionError("Only public repositories are supported.")
+        private = metadata.get("private")
+        if private is not False and not (private is True and allow_private):
+            raise PrivateRepository()
         branch = metadata.get("default_branch")
         if not branch:
             raise IngestionError("Default branch not found.")

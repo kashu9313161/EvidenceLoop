@@ -81,3 +81,7 @@ one should be the default, and at what thresholds, is decided by Gate A: label t
 
 - [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md): how it works, concepts, safety, adding a rule.
 - [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md): what's built and what comes next.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

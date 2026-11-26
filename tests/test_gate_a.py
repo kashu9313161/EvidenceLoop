@@ -1,11 +1,11 @@
-"""Gate A metrics and runner (offline, with stand-in evaluators)."""
+"""Gate A metrics, runner, verify and label sheet (offline, with stand-in evaluators)."""
 
 import json
 
 import pytest
 import yaml
 
-from evaluation.gate_a import metrics, run
+from evaluation.gate_a import label_sheet, metrics, run, verify
 from evaluation.gate_a.metrics import Thresholds
 from intelligence.evaluators import EvaluatorUnavailable, Judgment
 
@@ -100,20 +100,34 @@ CASES = [
 ]
 
 
+def case(cid, claim, label, *, text="x = 1", human=True, suggested=None):
+    return {"id": cid, "repo": "o/r", "snapshot": "s", "claim": claim,
+            "evidence": {"path": "x.py", "start": 1, "end": 1, "text": text},
+            "suggested_label": suggested or label, "reason": "built for the test",
+            "human_label": label if human else None}
+
+
 @pytest.fixture
-def cases_file(tmp_path):
-    data = {"version": 1, "cases": [
-        {"id": f"t-{claim}", "claim": claim, "human_label": label, "suggested_label": label,
-         "evidence": {"path": "x.py", "start": 1, "end": 1, "text": "x = 1"}}
-        for claim, label, _ in CASES
-    ] + [{"id": "t-unlabelled", "claim": "e", "human_label": None,
-          "evidence": {"path": "x.py", "start": 1, "end": 1, "text": "x = 1"}}]}
-    path = tmp_path / "cases.yaml"
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+def roots(tmp_path):
+    """A one-file snapshot on disk: verify re-reads every snippet from it."""
+    root = tmp_path / "snap"
+    root.mkdir()
+    (root / "x.py").write_text("x = 1\n", encoding="utf-8")
+    return {"s": root}
+
+
+def write_cases(tmp_path, cases, name="cases.yaml"):
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump({"version": 1, "cases": cases}), encoding="utf-8")
     return path
 
 
-def test_the_runner_judges_labelled_cases_and_saves_raw_results(cases_file, tmp_path,
+@pytest.fixture
+def cases_file(tmp_path):
+    return write_cases(tmp_path, [case(f"t-{claim}", claim, label) for claim, label, _ in CASES])
+
+
+def test_the_runner_judges_labelled_cases_and_saves_raw_results(cases_file, roots, tmp_path,
                                                                monkeypatch):
     for name in ("EL_T_SUPPORT", "EL_T_SUFFICIENCY", "EL_T_CONTRADICTION"):
         monkeypatch.delenv(name, raising=False)
@@ -128,9 +142,9 @@ def test_the_runner_judges_labelled_cases_and_saves_raw_results(cases_file, tmp_
         "jev-1.14.0": (None, "Set TYPESAFE_API_KEY to use Jev."),
     }
     result = run.run(cases_file, ["llm", "jev-1.13.0", "jev-1.14.0"], out_dir=tmp_path / "out",
-                     available=available, progress=lambda _: None)
+                     available=available, progress=lambda _: None, roots=roots)
 
-    assert result["cases"] == 4  # the unlabelled case is left out
+    assert result["cases"] == 4
     assert result["labels"]["supports"] == 1
     assert result["skipped"] == {"jev-1.14.0": "Set TYPESAFE_API_KEY to use Jev."}
     llm, jev = result["summaries"]["llm"], result["summaries"]["jev-1.13.0"]
@@ -152,95 +166,78 @@ def test_the_recommendation_follows_the_plan_when_jev_does_not_win():
     assert "Not decided" in run.recommendation({"llm": same})
 
 
-def test_the_runner_needs_labels(tmp_path):
-    path = tmp_path / "empty.yaml"
-    path.write_text(yaml.safe_dump({"cases": [{"id": "x", "claim": "c", "human_label": None,
-                                               "evidence": {"path": "p", "start": 1, "end": 1,
-                                                            "text": "t"}}]}), encoding="utf-8")
-    with pytest.raises(SystemExit, match="has a human_label yet"):
-        run.run(path, ["llm"], available={}, progress=lambda _: None)
+def test_the_runner_refuses_to_start_while_any_case_is_unlabelled(tmp_path, roots):
+    path = write_cases(tmp_path, [case("a", "c", "supports"),
+                                  case("b", "c", "ambiguous", human=False)])
+    with pytest.raises(SystemExit, match="1 of 2 cases have no human_label yet"):
+        run.run(path, ["llm"], available={}, progress=lambda _: None, roots=roots)
 
 
-def test_the_real_candidates_file_loads():
-    cases = yaml.safe_load(run.DEFAULT_CASES.read_text(encoding="utf-8"))["cases"]
-    assert len(cases) == 60
-    assert all(c["evidence"]["text"] for c in cases)
+def test_the_runner_refuses_a_set_that_fails_verify(tmp_path, roots):
+    path = write_cases(tmp_path, [case("a", "c", "supports", text="x = 2")])
+    with pytest.raises(SystemExit, match="failed verification"):
+        run.run(path, ["llm"], available={}, progress=lambda _: None, roots=roots)
 
 
-# --- eval/gate_a: the 40-case ground-truth set -------------------------------------------------
-
-def _case_set(tmp_path, label=None, text="def f():\n    return 1"):
-    """A one-snapshot tree plus a cases.json with the plan's bucket counts."""
-    from eval.gate_a.build_cases import TARGET
-
-    root = tmp_path / "snap"
-    (root / "pkg").mkdir(parents=True)
-    (root / "pkg" / "m.py").write_text("def f():\n    return 1\n", encoding="utf-8")
-    cases = []
-    for kind, n in TARGET.items():
-        for _ in range(n):
-            cases.append({"id": f"ga-{len(cases) + 1:02d}", "repo": "o/r", "snapshot": "s",
-                          "claim": "f returns 1.",
-                          "evidence": {"path": "pkg/m.py", "start": 1, "end": 2, "text": text},
-                          "constructed_as": kind, "construction_note": "", "label": None,
-                          "labeller_note": ""})
-    cases[0]["label"] = label
-    path = tmp_path / "cases.json"
-    path.write_text(json.dumps({"cases": cases}), encoding="utf-8")
-    return path, {"s": root}
+# --------------------------------------------------------------------------- verify
 
 
-def test_verify_accepts_a_matching_set_and_counts_progress(tmp_path):
-    from eval.gate_a import verify_cases
-
-    path, roots = _case_set(tmp_path, label="not_supported")
-    report = verify_cases.check(path, roots)
+def test_verify_accepts_a_matching_set_and_reports_progress(tmp_path, roots):
+    path = write_cases(tmp_path, [case("a", "c", "not_supported", suggested="supports"),
+                                  case("b", "c", "ambiguous", human=False)])
+    report = verify.check(path, roots)
     assert report.problems == []
-    assert report.labelled == 1
-    assert len(report.disagreements) == 1  # ga-01 was constructed as "supports"
+    assert report.total == 2 and report.labelled == 1 and report.unlabelled == ["b"]
+    assert report.label_counts["not_supported"] == 1
+    assert len(report.disagreements) == 1 and "built as supports" in report.disagreements[0]
 
 
-def test_verify_catches_stale_text_and_misspelt_labels(tmp_path):
-    from eval.gate_a import verify_cases
-
-    path, roots = _case_set(tmp_path, label="supported", text="def f():\n    return 2")
-    problems = verify_cases.problems(path, roots)
+def test_verify_catches_stale_text_misspelt_labels_and_duplicate_ids(tmp_path, roots):
+    path = write_cases(tmp_path, [case("a", "c", "supported", text="x = 2"),
+                                  case("a", "c", "Supports"),
+                                  {**case("c", "c", "supports"), "suggested_label": "yes"}])
+    problems = verify.check(path, roots).problems
     assert any("no longer matches" in p for p in problems)
     assert any("'supported' is not one of" in p for p in problems)
-    assert verify_cases.main([str(tmp_path / "missing.json")]) == 1
+    assert any("'Supports' is not one of" in p for p in problems)
+    assert any("suggested_label 'yes'" in p for p in problems)
+    assert any("Duplicate id 'a'" in p for p in problems)
 
 
-def test_verify_catches_wrong_bucket_counts(tmp_path):
-    from eval.gate_a import verify_cases
-
-    path, roots = _case_set(tmp_path)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["cases"][-1]["constructed_as"] = "supports"
-    path.write_text(json.dumps(data), encoding="utf-8")
-    assert any("Bucket counts" in p for p in verify_cases.problems(path, roots))
-
-
-def test_the_runner_reads_cases_json_and_refuses_a_broken_set(tmp_path, monkeypatch):
-    from eval.gate_a import verify_cases
-
-    path, _ = _case_set(tmp_path, label="supports")
-    monkeypatch.setattr(verify_cases, "problems", lambda p: [])
-    cases = run.load_cases(path)
-    assert [c["human_label"] for c in cases] == ["supports"]
-
-    monkeypatch.setattr(verify_cases, "problems", lambda p: ["ga-01: stale"])
-    with pytest.raises(SystemExit, match="failed verification"):
-        run.load_cases(path)
+def test_verify_reports_a_missing_snapshot_or_file(tmp_path, roots):
+    path = write_cases(tmp_path, [{**case("a", "c", "supports"), "snapshot": "gone"},
+                                  {**case("b", "c", "supports"),
+                                   "evidence": {"path": "../outside.py", "start": 1, "end": 1,
+                                                "text": "x"}}])
+    problems = verify.check(path, roots).problems
+    assert any("snapshot gone is not on disk" in p for p in problems)
+    assert any("is not a file in the snapshot" in p for p in problems)
+    assert verify.main([str(tmp_path / "missing.yaml")]) == 1
 
 
-def test_the_real_cases_file_has_the_plan_mix():
-    from eval.gate_a.build_cases import CASES_PATH, TARGET
+def test_the_label_sheet_hides_how_each_case_was_built():
+    sheet = label_sheet.render([case("a", "Claim A", "supports", suggested="ambiguous",
+                                     human=False)])
+    assert "## a · o/r" in sheet and "**Claim:** Claim A" in sheet
+    assert "1 | x = 1" in sheet and "Label: ______" in sheet
+    body = sheet.split("## a")[1]
+    assert "ambiguous" not in body and "built for the test" not in body
 
-    cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))["cases"]
-    kinds = {k: sum(c["constructed_as"] == k for c in cases) for k in TARGET}
-    assert kinds == TARGET
-    assert len({c["id"] for c in cases}) == 40
+
+# --------------------------------------------------------------------------- the real set
+
+
+def test_the_real_candidates_file_has_the_merged_mix():
+    cases = verify.load(run.DEFAULT_CASES)
+    assert len(cases) == 50
+    assert {k: sum(c["suggested_label"] == k for c in cases) for k in metrics.LABELS} == {
+        "supports": 20, "not_supported": 12, "related_not_supporting": 9, "ambiguous": 9}
+    assert len({c["id"] for c in cases}) == 50
+    assert all(c["evidence"]["text"] for c in cases)
+    assert all(c["human_label"] in (None, *metrics.LABELS) for c in cases)
     spans = [(c["snapshot"], c["evidence"]["path"], c["evidence"]["start"], c["evidence"]["end"])
              for c in cases]
-    assert len(set(spans)) == 40
-    assert all(c["label"] in (None, *metrics.LABELS) for c in cases)
+    for i, (snap, path, start, end) in enumerate(spans):
+        for other in spans[i + 1:]:
+            assert not (other[0] == snap and other[1] == path
+                        and start <= other[3] and other[2] <= end), (spans[i], other)

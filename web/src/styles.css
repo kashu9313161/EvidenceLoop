@@ -202,9 +202,8 @@ li code,
 /* ------------------------------------------------------------------ home */
 
 .home {
-  max-width: 1040px;
   margin: 0 auto;
-  padding: 28px 32px 96px;
+  padding: 28px 0 96px;
 }
 
 .home-bar {
@@ -427,12 +426,12 @@ li code,
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px 24px;
-  padding: 18px 4px;
+  padding: 18px 0;
   color: inherit;
 }
 
 .repo-remove {
-  padding: 6px 4px;
+  padding: 6px 0;
   font-size: 13px;
   color: var(--paper-3);
 }
@@ -2902,4 +2901,850 @@ details.disclosure ul {
   border-left: 3px solid var(--amber);
   font-size: 13.5px;
   color: var(--paper-2);
+}
+
+/* ------------------------------------------------------------------ landing page */
+/* One content column for the nav, hero, repository list, sections and footer, so they all share
+ * the same left and right edges. The gutter grows with the screen; the column stops at 1680px. */
+:root {
+  --page-gutter: clamp(24px, 4vw, 72px);
+}
+
+.nav-inner,
+.home,
+.site-foot-inner {
+  max-width: min(1680px, 100% - 2 * var(--page-gutter));
+  margin-inline: auto;
+  padding-inline: 0;
+}
+
+html {
+  scroll-padding-top: 76px; /* in-page links land below the sticky bar */
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+.nav {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--ink);
+  border-bottom: 1px solid transparent;
+  transition: border-color 160ms, background-color 160ms;
+}
+
+.nav.scrolled {
+  border-bottom-color: var(--rule);
+  background: color-mix(in srgb, var(--ink) 92%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.nav-inner {
+  padding-block: 14px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+.nav-links {
+  display: flex;
+  gap: 22px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+}
+
+.nav-links a,
+.nav-menu a {
+  color: var(--paper-2);
+  font-size: 14.5px;
+}
+
+.nav-links a:hover,
+.nav-menu a:hover {
+  color: var(--paper);
+  text-decoration: none;
+}
+
+.nav-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.nav-star {
+  height: 34px;
+  color: var(--paper);
+  font-size: 14px;
+}
+
+.nav-star:hover {
+  text-decoration: none;
+}
+
+.nav-menu-btn {
+  display: none;
+}
+
+.nav-menu {
+  list-style: none;
+  margin: 0;
+  padding: 4px max(var(--page-gutter), (100% - 1680px) / 2) 14px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--ink);
+}
+
+.nav-menu a {
+  display: block;
+  padding: 10px 4px;
+  font-size: 16px;
+}
+
+/* The hero: text and the analyse box on the left, the live map on the right. */
+.home {
+  padding-top: 64px;
+}
+
+.hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 56px;
+}
+
+/* 680px when there's room (as before), never under 560px: at 1280 the text and map split evenly. */
+.hero-text {
+  flex: 0 1 clamp(560px, 100% - 616px, 680px);
+  min-width: 0;
+}
+
+/* Takes what's left up to 680px and sits on the column's right edge (space-between), so it lines
+ * up with the "Star on GitHub" button and never overflows. */
+.hero-map {
+  flex: 1 1 0;
+  min-width: 440px;
+  max-width: 680px;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.hero-map-canvas {
+  height: 480px;
+  border-radius: 14px;
+  background-color: var(--ink-2);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  border: 1px solid var(--rule);
+  overflow: hidden;
+}
+
+.hero-map figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 13px;
+  color: var(--paper-3);
+}
+
+.hero-map-file {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* Sections below: each laid out differently, no card grid. */
+.section-title {
+  font-family: 'Newsreader', Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(28px, 3.4vw, 38px);
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  margin: 0 0 28px;
+}
+
+.how,
+.tour,
+.open-local {
+  margin-top: 112px;
+}
+
+.how:focus,
+.tour:focus {
+  outline: none;
+}
+
+.how:focus-visible .section-title,
+.tour:focus-visible .section-title {
+  text-decoration: underline;
+  text-decoration-color: var(--focus);
+  text-underline-offset: 6px;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 36px;
+  counter-reset: step;
+}
+
+.steps li {
+  position: relative;
+  padding-top: 22px;
+  border-top: 1px solid var(--rule-strong);
+}
+
+.step-n {
+  position: absolute;
+  top: -15px;
+  left: 0;
+  padding-right: 12px;
+  background: var(--ink);
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 26px;
+  line-height: 1;
+  color: var(--line);
+}
+
+.steps h3 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 6px 0 8px;
+}
+
+.steps p {
+  margin: 0;
+  color: var(--paper-2);
+}
+
+.tour-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 24px;
+  margin-bottom: 28px;
+}
+
+.tour-head .section-title {
+  margin: 0;
+}
+
+.tour-head p {
+  margin: 0;
+  color: var(--paper-3);
+  font-size: 14px;
+}
+
+/* The overview wide beside the tall file card; the map and issues share the row below. */
+.tour-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 40px 32px;
+}
+
+.tour-tile {
+  margin: 0;
+  min-width: 0;
+}
+
+.tour-overview {
+  grid-column: span 4;
+}
+
+.tour-card {
+  grid-column: span 2;
+}
+
+.tour-map,
+.tour-issues {
+  grid-column: span 3;
+}
+
+.tour-overview figcaption {
+  max-width: 60ch;
+}
+
+.tour-shot {
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--ink-2);
+}
+
+.tour-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.tour-card .tour-shot img {
+  /* as tall as the overview beside it (its 1200x760 shot at four columns) */
+  max-height: 406px;
+  object-fit: cover;
+  object-position: top;
+}
+
+/* On wide screens the column is wider than before, but the tiles keep their old height (the size
+ * they had in the 1336px column) so the page doesn't grow: the extra width crops the bottom. */
+@media (min-width: 1025px) {
+  .tour-overview .tour-shot img,
+  .tour-map .tour-shot img,
+  .tour-issues .tour-shot img {
+    object-fit: cover;
+    object-position: top left;
+  }
+
+  .tour-overview .tour-shot img {
+    max-height: 557px;
+  }
+
+  .tour-map .tour-shot img,
+  .tour-issues .tour-shot img {
+    max-height: 413px;
+  }
+}
+
+/* From 1600px the overview reaches its 557px cap: the card beside it matches, filling the gap. */
+@media (min-width: 1600px) {
+  .tour-card .tour-shot img {
+    max-height: 557px;
+  }
+}
+
+.tour-tile figcaption {
+  margin-top: 12px;
+  color: var(--paper-2);
+  font-size: 14.5px;
+}
+
+.tour-tile figcaption b {
+  color: var(--paper);
+  font-weight: 600;
+}
+
+.open-local {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 32px;
+  padding: 40px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.open-local .section-title {
+  margin: 0;
+}
+
+.open-local dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 26px 36px;
+}
+
+.open-local dt {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.open-local dd {
+  margin: 0;
+  color: var(--paper-2);
+}
+
+.site-foot {
+  margin-top: 24px;
+}
+
+.site-foot-inner {
+  padding-block: 28px 56px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 20px 40px;
+}
+
+.site-foot p {
+  margin: 8px 0 0;
+  color: var(--paper-3);
+  font-size: 14px;
+  max-width: 52ch;
+}
+
+.site-foot ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  font-size: 14px;
+  align-content: start;
+}
+
+/* Below 1100px the map moves under the analyse box, shorter. */
+@media (max-width: 1099px) {
+  .hero {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 32px;
+  }
+
+  .hero-text,
+  .hero-map {
+    flex: none;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .hero-map-canvas {
+    height: 280px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .tour-overview,
+  .tour-map,
+  .tour-issues {
+    grid-column: span 3;
+  }
+
+  .tour-overview {
+    grid-column: span 6;
+  }
+
+  .tour-card {
+    grid-column: 1 / span 6;
+    grid-row: auto;
+  }
+
+  .tour-card .tour-shot {
+    max-width: 420px;
+  }
+
+  .tour-card .tour-shot img {
+    max-height: 560px;
+  }
+}
+
+@media (max-width: 767px) {
+  .nav-links,
+  .nav-star {
+    display: none;
+  }
+
+  .nav-menu-btn {
+    display: inline-grid;
+  }
+
+  .nav-inner {
+    padding-block: 12px;
+  }
+
+  .home {
+    padding-top: 36px;
+  }
+
+  .steps,
+  .open-local,
+  .open-local dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .steps {
+    gap: 40px;
+  }
+
+  .how,
+  .tour,
+  .open-local {
+    margin-top: 80px;
+  }
+
+  .tour-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tour-overview,
+  .tour-map,
+  .tour-issues,
+  .tour-card {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .site-foot-inner {
+    padding-block: 24px 48px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-map-canvas {
+    height: 240px;
+  }
+}
+
+/* ------------------------------------------------------------------ sign-in (optional) */
+.nav-signin {
+  color: var(--paper-2);
+  font-size: 14.5px;
+  padding: 0 6px;
+}
+
+.nav-signin:hover {
+  color: var(--paper);
+  text-decoration: none;
+}
+
+.account {
+  position: relative;
+}
+
+.account-btn {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--rule-strong);
+  background: var(--ink-3);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.account-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-initials {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--paper);
+}
+
+.account-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  min-width: 220px;
+  padding: 6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 10px;
+  background: var(--ink-2);
+  box-shadow: var(--shadow);
+  display: grid;
+}
+
+.account-who {
+  margin: 0 0 4px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--rule);
+  display: grid;
+  font-size: 13.5px;
+}
+
+.account-who span {
+  color: var(--paper-3);
+  overflow-wrap: anywhere;
+}
+
+.account-menu a,
+.account-menu button {
+  display: block;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--paper);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-menu a:hover,
+.account-menu button:hover {
+  background: var(--ink-3);
+  text-decoration: none;
+}
+
+.hero .hero-note {  /* beats `.hero p` (18px, 36px margin) */
+  margin: 14px 4px 0;
+  font-size: 13.5px;
+  color: var(--paper-3);
+}
+
+/* The sign-in page: the Home hero's split, the form on the left. */
+.signin .hero-text h1 {
+  font-family: 'Newsreader', Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(36px, 4.6vw, 52px);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  margin: 0 0 16px;
+}
+
+.signin .hero-text > p {
+  font-size: 17px;
+  color: var(--paper-2);
+  max-width: 52ch;
+  margin: 0 0 24px;
+}
+
+.signin-box,
+.signin-sent {
+  max-width: 440px;
+}
+
+.signin-github {
+  width: 100%;
+  height: 48px;
+  justify-content: center;
+  gap: 10px;
+  font-size: 16px;
+}
+
+.signin-github:hover {
+  text-decoration: none;
+}
+
+.signin-github.loading {
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.signin-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0;
+  color: var(--paper-3);
+  font-size: 13px;
+}
+
+.signin-or::before,
+.signin-or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+.signin-box form {
+  display: grid;
+  gap: 8px;
+}
+
+.signin-box label[for='signin-email'] {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.signin-box input[type='email'] {
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background: var(--ink-2);
+  color: var(--paper);
+  font: inherit;
+  font-size: 16px; /* no zoom on focus on phones */
+}
+
+.signin-box input[type='email']:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.signin-box input[aria-invalid='true'] {
+  border-color: var(--signal);
+}
+
+.signin-email-btn {
+  height: 44px;
+  justify-content: center;
+}
+
+.signin-check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.signin-check input {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--line);
+}
+
+.signin-check small {
+  display: block;
+  color: var(--paper-3);
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.signin-skip {
+  display: inline-block;
+  margin-top: 24px;
+  font-size: 14px;
+}
+
+.signin-error {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--signal);
+  background: var(--ink-2);
+  border-radius: 0 8px 8px 0;
+}
+
+.signin-sent {
+  padding: 18px 20px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 12px;
+  background: var(--ink-2);
+}
+
+.signin-sent h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.signin-sent p {
+  margin: 0 0 14px;
+  color: var(--paper-2);
+}
+
+.signin-sent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.signin-side {
+  flex: 1 1 0;
+  min-width: 360px;
+  max-width: 560px;
+  display: grid;
+  gap: 18px;
+}
+
+.hero-map.decorative {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.hero-map.decorative .hero-map-canvas {
+  height: 300px;
+}
+
+.signin-benefits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.signin-benefits li {
+  padding-left: 16px;
+  border-left: 2px solid var(--line-soft);
+  color: var(--paper-2);
+}
+
+.signin-benefits b {
+  color: var(--paper);
+  font-weight: 600;
+}
+
+.signin-readonly {
+  margin: 0;
+  font-size: 13px;
+  color: var(--paper-3);
+}
+
+.signin-benefits-mobile {
+  display: none;
+}
+
+.settings .settings-group {
+  max-width: 680px;
+  padding: 24px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.settings .settings-group:focus {
+  outline: none;
+}
+
+.settings h2 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+
+.settings dl {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.settings dt {
+  font-size: 13px;
+  color: var(--paper-3);
+}
+
+.settings dd {
+  margin: 0;
+}
+
+@media (max-width: 1099px) {
+  .signin-side {
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+/* Phones: no map panel; the benefits as a short list under the form. */
+@media (max-width: 767px) {
+  .nav-signin {
+    display: none;
+  }
+
+  .signin-side {
+    display: none;
+  }
+
+  .signin-benefits-mobile {
+    display: grid;
+    gap: 14px;
+    margin-top: 32px;
+    padding-top: 24px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .signin-box,
+  .signin-sent {
+    max-width: none;
+  }
 }

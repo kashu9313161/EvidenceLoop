@@ -1,10 +1,10 @@
 # Gate A: which evaluator judges Ask's claims
 
-**Status: not run yet (Nov 19, 2026).** Everything needed to run it is built and tested offline.
+**Status: not run yet (Nov 26, 2026).** Everything needed to run it is built and tested offline.
 Two inputs are missing:
 
-1. **Human labels.** `evaluation/gate_a/candidates.yaml` has 60 drafted cases, but none has a
-   `human_label` yet.
+1. **Human labels.** `evaluation/gate_a/candidates.yaml` has 50 cases, but none has a
+   `human_label` yet. The runner starts only when all 50 are labelled.
 2. **A TypeSafe API key** (`TYPESAFE_API_KEY`) for Jev. The LLM judge also needs a Gemini or
    Anthropic key in the shell that runs the evaluation.
 
@@ -43,10 +43,25 @@ makes the evaluator unavailable, and the claim shows "not enough evidence".
 
 ## Cases
 
-There are 60 drafted candidates from three analysed repositories: itsdangerous 24, markupsafe 14
-and ML-Projects 22. Suggested labels: 25 supports, 15 not_supported, 10 related_not_supporting
-and 10 ambiguous. Only cases with a `human_label` count. The plan asks for at least 40 labelled
-cases.
+There are 50 cases from three analysed repositories: itsdangerous 17, markupsafe 15 and
+ML-Projects 18. They merge the two earlier sets: the 60 step-1 candidates and the 40-case
+ground-truth set (ids `ga-*`). Nine pairs with the same file, overlapping lines and an equivalent
+claim were duplicates. One of each pair was kept (the step-1 case), then 50 cases were picked with
+no two sharing lines: 31 from the candidates and 19 from the ground-truth set.
+
+How each case was built (`suggested_label`): 20 supports, 12 not_supported,
+9 related_not_supporting and 9 ambiguous. Your `human_label` is what counts; it may differ.
+
+Two checks run first:
+
+- `python -m evaluation.gate_a.verify` re-reads every snippet from the snapshot on disk, checks
+  label spelling, reports progress, and lists cases whose `human_label` differs from
+  `suggested_label`.
+- `python -m evaluation.gate_a.label_sheet` writes `LABEL_SHEET.md`, every case laid out for
+  labelling without how it was built.
+
+`run.py` refuses to start if verify finds a problem or any case is unlabelled. The plan asks for
+at least 40 labelled cases.
 
 ## Metrics
 
@@ -96,7 +111,7 @@ only when:
 - at least 10 of them are `not_supported` or `related_not_supporting`; and
 - the calibrated thresholds are not worse on false verified rate than the current ones.
 
-**A caveat:** with 40–60 cases, thresholds tuned on the same cases flatter the result. Report the
+**A caveat:** with 50 cases, thresholds tuned on the same cases flatter the result. Report the
 accuracy at both the current and the calibrated thresholds, and treat a difference of one or two
 cases as noise.
 
@@ -124,7 +139,9 @@ _Not run yet._ After running, paste the table the runner prints here. Also recor
 pip install -e ".[dev]"
 ```
 
-Fill in `human_label` in `evaluation/gate_a/candidates.yaml`. Then, in PowerShell:
+Label every case: write the sheet with `python -m evaluation.gate_a.label_sheet`, fill in
+`human_label` for each id in `evaluation/gate_a/candidates.yaml`, and check with
+`python -m evaluation.gate_a.verify`. Then, in PowerShell:
 
 ```bash
 $env:GEMINI_API_KEY="..."; $env:TYPESAFE_API_KEY="..."

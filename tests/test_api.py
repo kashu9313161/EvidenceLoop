@@ -215,7 +215,7 @@ def test_a_repository_over_the_limits_ends_with_a_plan_to_pick_from(client, monk
                       max_files=1)
     scopes = []
 
-    def needs_scope(url, scope=None, on_plan=None):
+    def needs_scope(url, scope=None, on_plan=None, **_):
         scopes.append(scope)
         if scope is None:
             raise NeedsScope(plan)
@@ -257,3 +257,15 @@ def test_the_config_ships_the_rules_to_the_browser(client):
     assert "venv" in data["rules"]["ignored_directories"]["Virtual environment"]
     assert ".csv" in data["rules"]["skipped_extensions"]["Dataset"]
     assert data["limits"]["source_files"] > 0 and data["limits"]["upload_bytes"] >= 10**9
+
+
+def test_built_images_are_served_with_their_real_type(client):
+    from pathlib import Path
+
+    assets = Path(api_main.WEB_DIST) / "assets"
+    webp = next(assets.glob("*.webp"), None) if assets.exists() else None
+    if webp is None:
+        pytest.skip("web/dist isn't built")
+    response = client.get(f"/assets/{webp.name}")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/webp"

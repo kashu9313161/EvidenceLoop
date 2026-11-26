@@ -2,14 +2,14 @@
 
     python -m evaluation.gate_a.run                      # LLM judge, Jev 1.13 and Jev 1.14
     python -m evaluation.gate_a.run --evaluators jev-1.14.0 --limit 10
-    python -m evaluation.gate_a.run --cases eval/gate_a/cases.json   # the 40-case set
 
-Only cases with a human_label are used. Each evaluator judges every case's claim against its
-evidence. The report gives, per evaluator: accuracy at the current thresholds (EL_T_*), the
-best threshold per field and jointly, Brier scores, how often a not_supported or
-related_not_supporting claim would wrongly show as verified, p50/p95 latency and cost per
-judgment. Raw results go to evaluation/gate_a/results/ as JSON. An evaluator whose key isn't set
-is skipped and the report says so.
+It starts only when `python -m evaluation.gate_a.verify` passes and every case has a human_label
+(label them from LABEL_SHEET.md: `python -m evaluation.gate_a.label_sheet`). Each evaluator
+judges every case's claim against its evidence. The report gives, per evaluator: accuracy at the
+current thresholds (EL_T_*), the best threshold per field and jointly, Brier scores, how often a
+not_supported or related_not_supporting claim would wrongly show as verified, p50/p95 latency
+and cost per judgment. Raw results go to evaluation/gate_a/results/ as JSON. An evaluator whose
+key isn't set is skipped and the report says so.
 
 The LLM judge needs GEMINI_API_KEY or ANTHROPIC_API_KEY; Jev needs TYPESAFE_API_KEY.
 """
@@ -25,9 +25,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-import yaml
-
-from evaluation.gate_a import metrics
+from evaluation.gate_a import metrics, verify
 from intelligence.budget import Budget
 from intelligence.evaluators import Evaluator, EvaluatorUnavailable, Thresholds
 from intelligence.evaluators.jev import JEV_VERSIONS, JevEvaluator, jev_status
@@ -45,22 +43,21 @@ DEFAULT_EVALUATORS = ("llm", *JEV_VERSIONS)
 Factory = Callable[[Metered], Evaluator]
 
 
-def load_cases(path: Path) -> list[dict]:
-    """Labelled cases from candidates.yaml (`human_label`) or eval/gate_a/cases.json (`label`).
-    A cases.json set must pass eval.gate_a.verify_cases first, or nothing runs."""
-    if path.suffix == ".json":
-        from eval.gate_a import verify_cases
-
-        problems = verify_cases.problems(path)
-        if problems:
-            raise SystemExit(f"{path} failed verification, so it won't be scored:\n  "
-                             + "\n  ".join(problems)
-                             + "\nRun `python -m eval.gate_a.verify_cases` for details.")
-        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
-        return [{**c, "human_label": c["label"]} for c in cases
-                if c.get("label") in metrics.LABELS]
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return [c for c in data["cases"] if c.get("human_label") in metrics.LABELS]
+def load_cases(path: Path, roots: dict[str, Path] | None = None) -> list[dict]:
+    """Every case of candidates.yaml, once verify passes and all of them are labelled. Nothing is
+    scored against a set with a stale snippet, a misspelt label or a case still unlabelled (a
+    partial set would quietly change the mix the metrics are read against)."""
+    report = verify.check(path, roots)
+    if report.problems:
+        raise SystemExit(f"{path} failed verification, so it won't be scored:\n  "
+                         + "\n  ".join(report.problems)
+                         + "\nRun `python -m evaluation.gate_a.verify` for details.")
+    if report.unlabelled:
+        shown = ", ".join(report.unlabelled[:8]) + (" ..." if len(report.unlabelled) > 8 else "")
+        raise SystemExit(f"{len(report.unlabelled)} of {report.total} cases have no human_label "
+                         f"yet ({shown}). Label every case (python -m "
+                         "evaluation.gate_a.label_sheet writes a sheet), then run again.")
+    return verify.load(path)
 
 
 def evidence_of(case: dict) -> list[EvidenceItem]:
@@ -164,11 +161,14 @@ def recommendation(summaries: dict[str, dict]) -> str:
 
 def run(cases_path: Path, names: list[str], limit: int | None = None, delay: float = 0.0,
         out_dir: Path = RESULTS_DIR, available: dict | None = None,
-        progress: Callable[[str], None] = print) -> dict:
-    cases = load_cases(cases_path)[:limit] if limit else load_cases(cases_path)
+        progress: Callable[[str], None] = print,
+        roots: dict[str, Path] | None = None) -> dict:
+    """`roots` maps snapshot id -> directory for verify (tests); by default, the database."""
+    cases = load_cases(cases_path, roots)
+    if limit:
+        cases = cases[:limit]
     if not cases:
-        raise SystemExit(f"No case in {cases_path} has a human_label yet. Label some, then run "
-                         "again.")
+        raise SystemExit(f"{cases_path} has no cases.")
     env = Thresholds.from_env()
     current = metrics.Thresholds(env.support, env.sufficiency, env.contradiction)
     available = available if available is not None else factories()

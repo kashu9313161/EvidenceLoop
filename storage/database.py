@@ -210,6 +210,50 @@ CREATE TABLE IF NOT EXISTS function_explanations (
     PRIMARY KEY (snapshot_id, symbol_id, input_sha256, prompt_version, model)
 );
 
+-- Optional sign-in (AUTH_ENABLED). Everything works without an account; signing in adds private
+-- repositories, the user's own GitHub rate limit and settings. Secrets are never stored in clear:
+-- session ids and magic-link tokens are SHA-256 hashes, GitHub tokens are encrypted.
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE,
+    name TEXT,
+    avatar_url TEXT,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    csrf_token TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_accounts (
+    provider TEXT NOT NULL,
+    provider_user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    login TEXT,
+    scope TEXT NOT NULL DEFAULT '',
+    token_encrypted BLOB,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (provider, provider_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS magic_links (
+    token_hash TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    return_to TEXT NOT NULL DEFAULT '/',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    used_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_magic_links_email ON magic_links(email, created_at);
+CREATE INDEX IF NOT EXISTS idx_magic_links_ip ON magic_links(ip, created_at);
+
 -- M3: Ask. One row per question; its claims; the evidence each claim cites.
 CREATE TABLE IF NOT EXISTS asks (
     ask_id TEXT PRIMARY KEY,
@@ -293,7 +337,9 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 
 # Columns added after a table first shipped: (table, column, definition). CREATE TABLE IF NOT
 # EXISTS leaves an existing table alone, so these are added on start-up when missing.
-ADDED_COLUMNS = [("asks", "meta", "TEXT NOT NULL DEFAULT '{}'"), ("snapshots", "scope", "TEXT")]
+ADDED_COLUMNS = [("asks", "meta", "TEXT NOT NULL DEFAULT '{}'"), ("snapshots", "scope", "TEXT"),
+                 # A private repository's snapshot belongs to the user who analysed it.
+                 ("snapshots", "owner_user_id", "TEXT")]
 
 
 def initialize_database() -> None:
@@ -390,7 +436,8 @@ def list_snapshots() -> list[sqlite3.Row]:
             """
             SELECT s.snapshot_id, s.repository_id, s.commit_sha, s.archive_sha256,
                    s.root_path, s.total_files, s.eligible_files, s.skipped_files,
-                   s.created_at, s.scope, r.source_type, r.source_url, r.owner, r.name
+                   s.created_at, s.scope, s.owner_user_id,
+                   r.source_type, r.source_url, r.owner, r.name
             FROM snapshots AS s
             JOIN repositories AS r ON r.repository_id = s.repository_id
             ORDER BY s.created_at DESC, s.snapshot_id

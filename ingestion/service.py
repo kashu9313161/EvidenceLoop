@@ -23,7 +23,7 @@ from core import config
 from core.config import REPOSITORIES_DIR
 from ingestion import fetch, preflight, rules
 from ingestion.archive import safe_extract_archive
-from ingestion.preflight import PRIORITY, Entry, NeedsScope, build_plan
+from ingestion.preflight import PRIORITY, Entry, NeedsScope, PrivateRepository, build_plan
 from ingestion.rules import (
     WINDOWS_RESERVED_NAMES,
     IngestionError,
@@ -35,7 +35,8 @@ from storage.database import get_connection, get_snapshot, initialize_database
 
 # Re-exported: callers and tests import these from here.
 __all__ = [
-    "PRIORITY", "WINDOWS_RESERVED_NAMES", "IngestionError", "NeedsScope", "atomic_extract_archive",
+    "PRIORITY", "WINDOWS_RESERVED_NAMES", "IngestionError", "NeedsScope", "PrivateRepository",
+    "atomic_extract_archive",
     "classify_file", "ingest_folder", "ingest_github_repository", "ingest_zip_bytes",
     "ingest_zip_file", "ingest_zip_path", "is_ignored_path", "parse_github_url",
     "safe_extract_archive", "safe_relative_path",
@@ -163,6 +164,7 @@ def persist_snapshot(
     records: list[dict],
     destination: Path,
     scope: str | None = None,
+    owner_user_id: str | None = None,
 ) -> str:
     eligible = sum(record["status"] == "pending" for record in records)
     skipped = sum(record["status"] == "skipped" for record in records)
@@ -185,12 +187,13 @@ def persist_snapshot(
             (
                 snapshot_id, repository_id, commit_sha,
                 archive_sha256, root_path, total_files,
-                eligible_files, skipped_files, scope
+                eligible_files, skipped_files, scope, owner_user_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (snapshot_id, repository_id, commit_sha, archive_sha256,
-             str(destination.resolve()), len(records), eligible, skipped, scope),
+             str(destination.resolve()), len(records), eligible, skipped, scope,
+             owner_user_id),
         )
         connection.executemany(
             """
@@ -264,6 +267,8 @@ def ingest_github_repository(
     on_plan: Callable[[dict], None] | None = None,
     run: fetch.Runner = subprocess.run,
     git: str | None | bool = True,
+    token: str | None = None,
+    user_id: str | None = None,
 ) -> dict:
     """Preflight, then fetch only the files to analyse.
 
@@ -271,21 +276,34 @@ def ingest_github_repository(
     or None. Raises NeedsScope (with the plan) when the source is over the limits and no scope
     says what to do. `on_plan` receives the plan as soon as it is known. `run` and `git` let
     tests replace the git subprocess.
+
+    `token` and `user_id` come from a signed-in GitHub user: requests use their token (their own
+    5,000-an-hour limit) and private repositories they can read are allowed. A private
+    repository's snapshot is that user's alone: its id ends in `!<user_id>` and it records them
+    as its owner. Without a token, private repositories are refused as before.
     """
     owner, name = parse_github_url(url)
     scope = preflight.normalise_scope(scope)
     repository_id = f"github:{owner}/{name}"
 
+    owner_user_id: str | None = None
+
     def place(sha: str, plan_scope: str | None) -> tuple[str, Path]:
-        return (f"{repository_id}@{sha}{scope_suffix(plan_scope)}",
-                REPOSITORIES_DIR / f"{owner}_{name}" / f"{sha}{_scope_folder(plan_scope)}")
+        mine = f"!{owner_user_id}" if owner_user_id else ""
+        folder = f"{sha}{_scope_folder(plan_scope)}" + (
+            "-" + hashlib.sha256(owner_user_id.encode()).hexdigest()[:10] if owner_user_id else "")
+        return (f"{repository_id}@{sha}{scope_suffix(plan_scope)}{mine}",
+                REPOSITORIES_DIR / f"{owner}_{name}" / folder)
 
     def stored(snapshot_id: str, destination: Path, sha: str) -> dict:
         return {"repository_id": repository_id, "snapshot_id": snapshot_id, "commit_sha": sha,
                 "root_path": str(destination), "already_downloaded": True}
 
-    with preflight.open_client(transport) as client:
-        _metadata, sha = preflight.resolve_commit(client, owner, name)
+    with preflight.open_client(transport, token) as client:
+        metadata, sha = preflight.resolve_commit(client, owner, name,
+                                                 allow_private=bool(token and user_id))
+        if metadata.get("private") is True:
+            owner_user_id = user_id
         snapshot_id, destination = place(sha, scope)
         # Asking again for an unchanged repository costs two small API calls, nothing more.
         if _prepare_destination(snapshot_id, destination):
@@ -306,10 +324,11 @@ def ingest_github_repository(
             return stored(snapshot_id, destination, sha)
 
     records, method, digest = fetch.fetch_plan(plan, destination, transport=transport,
-                                               run=run, git=git)
+                                               run=run, git=git, token=token)
     _persist_or_remove(destination, snapshot_id=snapshot_id, repository_id=repository_id,
                        source_type="github", source_url=url, owner=owner, name=name,
-                       commit_sha=sha, archive_sha256=digest, records=records, scope=effective)
+                       commit_sha=sha, archive_sha256=digest, records=records, scope=effective,
+                       owner_user_id=owner_user_id)
     return {"repository_id": repository_id, "snapshot_id": snapshot_id, "commit_sha": sha,
             "root_path": str(destination), **_summary(records), "already_downloaded": False,
             "fetched_with": method, "plan": plan.to_dict()}

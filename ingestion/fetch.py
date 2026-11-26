@@ -16,6 +16,7 @@ sizes, exactly the selected set) before the folder is published with one os.repl
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import shutil
@@ -73,7 +74,7 @@ def git_config_flags() -> list[str]:
     return flags
 
 
-def git_env() -> dict[str, str]:
+def git_env(token: str | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
         "GIT_TERMINAL_PROMPT": "0",  # never wait for a username or password
@@ -82,6 +83,14 @@ def git_env() -> dict[str, str]:
         "GCM_INTERACTIVE": "never",
         "GIT_LFS_SKIP_SMUDGE": "1",
     })
+    if token:
+        # A signed-in user's token, for a private repository: passed as config through the
+        # environment, so it never appears in a command line (visible to other processes) or in
+        # the clone's saved remote URL.
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update({"GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                    "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}"})
     return env
 
 
@@ -109,7 +118,7 @@ def sparse_checkout_commands(owner: str, name: str, sha: str, workdir: Path) -> 
 
 
 def fetch_with_git(plan: Plan, workdir: Path, run: Runner = subprocess.run,
-                   timeout: int = GIT_TIMEOUT_SECONDS) -> None:
+                   timeout: int = GIT_TIMEOUT_SECONDS, token: str | None = None) -> None:
     assert plan.owner and plan.commit_sha
     patterns_file = workdir.parent / f"{workdir.name}.sparse"
     patterns_file.write_text("".join(sparse_pattern(e.path) + "\n" for e in plan.selected),
@@ -121,7 +130,7 @@ def fetch_with_git(plan: Plan, workdir: Path, run: Runner = subprocess.run,
                 stdin = patterns if "sparse-checkout" in command else subprocess.DEVNULL
                 try:
                     run(command, stdin=stdin, capture_output=True, timeout=timeout,
-                        env=git_env(), check=True)
+                        env=git_env(token), check=True)
                 except subprocess.TimeoutExpired as exc:
                     raise IngestionError("git took too long.") from exc
                 except subprocess.CalledProcessError as exc:
@@ -152,6 +161,7 @@ def remove_tree(path: Path) -> None:
 
 
 def fetch_raw(plan: Plan, workdir: Path, transport: httpx.BaseTransport | None = None,
+              token: str | None = None,
               concurrency: int = RAW_FETCH_CONCURRENCY) -> None:
     """Download each selected file from raw.githubusercontent.com, checking its size against
     the tree's (exact for a blob) and the per-file limit while it streams."""
@@ -175,7 +185,9 @@ def fetch_raw(plan: Plan, workdir: Path, transport: httpx.BaseTransport | None =
             raise IngestionError(f"{entry.path} was cut short ({written} of {entry.size} bytes).")
 
     with github_errors(), httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True,
-                                       headers={"User-Agent": "EvidenceLoop-Local"},
+                                       headers={"User-Agent": "EvidenceLoop-Local",
+                                                **({"Authorization": f"token {token}"}
+                                                   if token else {})},
                                        transport=transport) as client:
         # Folders first, from this thread, so workers never race to create them.
         for entry in plan.selected:
@@ -188,7 +200,8 @@ def fetch_raw(plan: Plan, workdir: Path, transport: httpx.BaseTransport | None =
 # --------------------------------------------------------------------------- zipball
 
 
-def fetch_zipball(plan: Plan, workdir: Path, transport: httpx.BaseTransport | None = None) -> None:
+def fetch_zipball(plan: Plan, workdir: Path, transport: httpx.BaseTransport | None = None,
+                  token: str | None = None) -> None:
     """Download the commit's zipball to a temp file (aborting past the download limit) and
     extract only the selected files."""
     assert plan.owner and plan.commit_sha
@@ -196,7 +209,7 @@ def fetch_zipball(plan: Plan, workdir: Path, transport: httpx.BaseTransport | No
     archive_path = workdir.parent / f"{workdir.name}.zip"
     limit = config.MAX_ARCHIVE_DOWNLOAD_BYTES
     try:
-        with github_errors(), open_client(transport) as client, \
+        with github_errors(), open_client(transport, token) as client, \
                 client.stream("GET", url) as response:
             response.raise_for_status()
             length = response.headers.get("Content-Length", "")
@@ -267,7 +280,8 @@ def _empty(folder: Path) -> None:
 
 def fetch_plan(plan: Plan, destination: Path, *, transport: httpx.BaseTransport | None = None,
                run: Runner = subprocess.run, git: str | None | bool = True,
-               log: Callable[[str], None] = lambda _: None) -> tuple[list[dict], str, str]:
+               log: Callable[[str], None] = lambda _: None,
+               token: str | None = None) -> tuple[list[dict], str, str]:
     """Fetch the plan's selected files into `destination` (atomically). Returns the coverage
     records, the method that worked and a digest of what was fetched. `git=True` looks git up
     on PATH; None or False skips it."""
@@ -279,10 +293,10 @@ def fetch_plan(plan: Plan, destination: Path, *, transport: httpx.BaseTransport 
     workdir = Path(tempfile.mkdtemp(prefix=".evidenceloop-", dir=destination.parent))
     attempts: list[tuple[str, Callable[[], None]]] = []
     if plan.repo_bytes < config.MAX_ARCHIVE_DOWNLOAD_BYTES:
-        attempts.append(("zipball", lambda: fetch_zipball(plan, workdir, transport)))
+        attempts.append(("zipball", lambda: fetch_zipball(plan, workdir, transport, token)))
     if git:
-        attempts.append(("git", lambda: fetch_with_git(plan, workdir, run)))
-    attempts.append(("raw", lambda: fetch_raw(plan, workdir, transport)))
+        attempts.append(("git", lambda: fetch_with_git(plan, workdir, run, token=token)))
+    attempts.append(("raw", lambda: fetch_raw(plan, workdir, transport, token)))
 
     try:
         failures: list[str] = []
