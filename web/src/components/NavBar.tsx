@@ -3,7 +3,9 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import type { MeUser } from '../api'
 import { signOut, useMe } from '../me'
 import { DOCS_URL, REPO_URL, scrollToSection } from '../site'
+import { openRepoMenu, useRepos } from '../repos'
 import { Logo, ThemeToggle } from './bits'
+import { RepoMenu } from './RepoMenu'
 
 const LINKS: { label: string; href: string; external?: boolean }[] = [
   { label: 'How it works', href: '#how' },
@@ -91,12 +93,13 @@ function AccountMenu({ user }: { user: MeUser }) {
 }
 
 /** The landing page's top bar: sticky, with a hairline once the page has scrolled, and a menu
- * button below 768px. With sign-in turned on: "Sign in", or the account menu. */
+ * button below 820px. With sign-in turned on: "Sign in", or the account menu. */
 export function NavBar() {
   const [scrolled, setScrolled] = useState(false)
   const [open, setOpen] = useState(false)
   const menuButton = useRef<HTMLButtonElement | null>(null)
   const me = useMe()
+  const repos = useRepos()
   const location = useLocation()
   const navigate = useNavigate()
   const onHome = location.pathname === '/'
@@ -119,7 +122,7 @@ export function NavBar() {
         menuButton.current?.focus()
       }
     }
-    const close = () => { if (window.innerWidth >= 768) setOpen(false) }
+    const close = () => { if (window.innerWidth >= 820) setOpen(false) }
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', close)
     return () => {
@@ -152,6 +155,7 @@ export function NavBar() {
     <header className={`nav ${scrolled ? 'scrolled' : ''} ${open ? 'open' : ''}`}>
       <nav className="nav-inner" aria-label="Main">
         <Link to="/" className="wordmark"><Logo /> EvidenceLoop</Link>
+        <RepoMenu className="in-nav" />
         <ul className="nav-links">{links}</ul>
         <div className="nav-end">
           <ThemeToggle />
@@ -174,6 +178,14 @@ export function NavBar() {
       </nav>
       {open && (
         <ul id="nav-menu" className="nav-menu">
+          <li>
+            <button type="button" className="nav-menu-repos" onClick={() => {
+              setOpen(false)
+              openRepoMenu()
+            }}>
+              Repositories{repos && repos.length > 0 && <span className="count-badge">{repos.length}</span>}
+            </button>
+          </li>
           {links}
           {me?.auth_enabled && !me.user && location.pathname !== '/signin' && (
             <li><Link to={signInHref} onClick={() => setOpen(false)}>Sign in</Link></li>

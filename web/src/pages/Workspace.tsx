@@ -5,6 +5,7 @@ import { exampleQuestions } from '../askView'
 import { Logo, ThemeToggle } from '../components/bits'
 import { ChatButton, type ChatMessage, ChatPanel } from '../components/Chat'
 import { CommandBox } from '../components/CommandBox'
+import { RepoMenu } from '../components/RepoMenu'
 import { Files } from '../components/Files'
 import { Inspector } from '../components/Inspector'
 import { Issues } from '../components/Issues'
@@ -194,6 +195,7 @@ export function Workspace() {
             ) : <span className="commit">at {report.snapshot.commit.slice(0, 7)}</span>
           )}
         </div>
+        <RepoMenu className="in-topbar" />
         <div className="spacer" />
         <CommandBox snapshotId={snapshotId} onPick={(path, at) => openCode(path, at)} onAsk={sendQuestion} />
         <ThemeToggle />

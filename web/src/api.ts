@@ -237,6 +237,8 @@ export interface RepoSummary {
   url: string | null
   commit: string | null
   created_at: string
+  /** When the current report was built (UTC, ISO 8601); null until it is. */
+  analyzed_at?: string | null
   files: number
   analyzed: boolean
   /** A folder of a big repository, '*' for its most important files, or null for all of it. */

@@ -506,6 +506,11 @@ def health() -> dict:
     return {"status": "healthy", "version": app.version}
 
 
+def _utc_iso(value: str | None) -> str | None:
+    """SQLite's CURRENT_TIMESTAMP ("2026-11-26 11:47:42", UTC) as "2026-11-26T11:47:42Z"."""
+    return f"{value.replace(' ', 'T')}Z" if value else None
+
+
 @app.get("/api/repos")
 def repos() -> list[dict]:
     out = []
@@ -520,6 +525,8 @@ def repos() -> list[dict]:
             "commit": row["commit_sha"], "created_at": row["created_at"],
             "files": row["total_files"], "analyzed": report is not None,
             "scope": row["scope"],
+            # When the current report was built (UTC, ISO 8601), or null if it hasn't been.
+            "analyzed_at": _utc_iso(row["analyzed_at"]) if report is not None else None,
         }
         if report is not None:
             summary = report["summary"]

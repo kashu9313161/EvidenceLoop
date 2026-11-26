@@ -1,5 +1,6 @@
 """HTTP API: analysis jobs, report, file view, search and path safety."""
 
+import re
 import time
 
 import pytest
@@ -34,6 +35,7 @@ def test_upload_runs_the_whole_analysis(client):
 
     repos = client.get("/api/repos").json()
     assert repos[0]["analyzed"] and repos[0]["totals"]["insights"] > 0
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", repos[0]["analyzed_at"])
 
     report = client.get("/api/report", params={"snapshot": job["snapshot_id"]}).json()
     assert report["summary"]["headline"].startswith("shop is a Python web service")

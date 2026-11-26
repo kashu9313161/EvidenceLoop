@@ -437,7 +437,9 @@ def list_snapshots() -> list[sqlite3.Row]:
             SELECT s.snapshot_id, s.repository_id, s.commit_sha, s.archive_sha256,
                    s.root_path, s.total_files, s.eligible_files, s.skipped_files,
                    s.created_at, s.scope, s.owner_user_id,
-                   r.source_type, r.source_url, r.owner, r.name
+                   r.source_type, r.source_url, r.owner, r.name,
+                   (SELECT a.created_at FROM analysis_reports AS a
+                    WHERE a.snapshot_id = s.snapshot_id) AS analyzed_at
             FROM snapshots AS s
             JOIN repositories AS r ON r.repository_id = s.repository_id
             ORDER BY s.created_at DESC, s.snapshot_id

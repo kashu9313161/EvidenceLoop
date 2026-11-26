@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, type IngestPlan, type Job, type RepoSummary, type SourceRules, workspacePath } from '../api'
+import { api, type IngestPlan, type Job, type SourceRules, workspacePath } from '../api'
 import fileCardDark from '../assets/file-card-dark.webp'
 import fileCardLight from '../assets/file-card-light.webp'
 import issuesDark from '../assets/issues-dark.webp'
@@ -13,10 +13,13 @@ import { Logo } from '../components/bits'
 import { HeroMap } from '../components/HeroMap'
 import { NavBar } from '../components/NavBar'
 import { Progress } from '../components/Progress'
+import { RecentRow } from '../components/RepoRows'
 import { ScopePicker } from '../components/ScopePicker'
 import { jobOutcome } from '../jobOutcome'
 import { DOCS_URL, REPO_URL, SAMPLE_REPOSITORY, scrollToSection } from '../site'
 import { useMe } from '../me'
+import { sortRepos } from '../repoList'
+import { useRepos } from '../repos'
 import { pickFolder } from '../sourceRules'
 import { plural, useTheme } from '../util'
 
@@ -72,7 +75,7 @@ export function Home() {
   const [job, setJob] = useState<Job | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [repos, setRepos] = useState<RepoSummary[] | null>(null)
+  const repos = useRepos()
   const [theme] = useTheme()
   const me = useMe()
   const urlInput = useRef<HTMLInputElement | null>(null)
@@ -81,10 +84,6 @@ export function Home() {
   const fileInput = useRef<HTMLInputElement | null>(null)
   const folderInput = useRef<HTMLInputElement | null>(null)
   const rules = useRef<SourceRules | null>(null)
-
-  useEffect(() => {
-    api.repos().then(setRepos).catch(() => setRepos([]))
-  }, [])
 
   // Arriving from another page's "How it works" or "Example" link (/#how): go to that section.
   useEffect(() => {
@@ -138,22 +137,6 @@ export function Home() {
       return
     }
     start(() => api.analyzeUrl(value))
-  }
-
-  const remove = async (repo: RepoSummary) => {
-    const label = repo.owner ? `${repo.owner}/${repo.name}` : repo.name
-    const sure = window.confirm(
-      `Remove ${label} from EvidenceLoop?
-
-Its analysis, explanations and questions are deleted ` +
-      'from this computer. Nothing on GitHub changes, and you can analyse it again any time.')
-    if (!sure) return
-    try {
-      await api.removeRepo(repo.snapshot_id)
-      setRepos((list) => (list ?? []).filter((r) => r.snapshot_id !== repo.snapshot_id))
-    } catch (e) {
-      setError((e as Error).message)
-    }
   }
 
   const takeFile = (file: File | undefined) => {
@@ -281,37 +264,16 @@ Its analysis, explanations and questions are deleted ` +
       </section>
 
       {repos && repos.length > 0 && (
-        <section className="repos" aria-label="Analysed repositories">
-          <h2>Your repositories</h2>
-          {repos.map((repo) => (
-            <div key={repo.snapshot_id} className="repo-item">
-            <Link to={workspacePath(repo.snapshot_id)} className="repo-row">
-              <span className="name">
-                {repo.owner && <span className="owner">{repo.owner} / </span>}
-                {repo.name}
-                {repo.scope && (
-                  <span className="owner"> · {repo.scope === '*' ? 'most important files' : `${repo.scope}/`}</span>
-                )}
-              </span>
-              <span className="headline">
-                {repo.headline ?? 'Not analysed yet. Open it to run the analysis.'}
-              </span>
-              <span className="side">
-                {repo.totals ? (
-                  <>
-                    <span>{plural(repo.totals.insights, 'issue')}</span>
-                    <span>{plural(repo.totals.source_files, 'source file')}</span>
-                  </>
-                ) : (
-                  <span>{plural(repo.files, 'file')}</span>
-                )}
-                {repo.commit && <span>commit {repo.commit.slice(0, 7)}</span>}
-              </span>
-            </Link>
-            <button type="button" className="link-btn repo-remove" onClick={() => remove(repo)}
-              aria-label={`Remove ${repo.name} from EvidenceLoop`}>Remove</button>
-            </div>
-          ))}
+        <section className="repos recent" aria-labelledby="recent-title">
+          <h2 id="recent-title">Recent</h2>
+          <div className="recent-list">
+            {sortRepos(repos, 'recent').slice(0, 3).map((repo) => (
+              <RecentRow key={repo.snapshot_id} repo={repo} />
+            ))}
+          </div>
+          <Link to="/repos" className="recent-all">
+            All {plural(repos.length, 'repository', 'repositories')} →
+          </Link>
         </section>
       )}
 
