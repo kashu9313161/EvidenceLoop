@@ -4,7 +4,7 @@ Run from the repository root:  uvicorn api.main:app --port 8000
 then open http://127.0.0.1:8000 (the built React app is served from web/dist).
 """
 
-from __future__ import annotations
+from __future__ import annotations 
 
 import base64
 import hashlib
