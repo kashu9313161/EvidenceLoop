@@ -596,8 +596,8 @@ def explain_file(snapshot_id: str, path: str, provider: Provider,
             found = _cached(snapshot_id, path, prepared.content_sha256, provider.model)
             if found is not None:
                 return found
-        # Metered only to log the call; explanations have no per-run budget.
-        metered = Metered(Budget(max_tokens=10**9, max_cost=10.0**9))
+        # Metered to log the call; explanations have no per-run budget (the demo's daily one).
+        metered = Metered(Budget.unlimited())
         try:
             answer = metered.call(provider, "explain", SYSTEM, prepared.prompt, FILE_SCHEMA, 4000)
         finally:
@@ -1019,7 +1019,7 @@ def explain_function(snapshot_id: str, symbol_id: str, provider: Provider,
             if found is not None:
                 return _with_status(card, "ready", found)
         prompt, sent = function_prompt(ctx)
-        metered = Metered(Budget(max_tokens=10**9, max_cost=10.0**9))
+        metered = Metered(Budget.unlimited())
         try:
             answer = metered.call(provider, "explain_function", FUNCTION_SYSTEM, prompt,
                                   FUNCTION_SCHEMA, 3000)

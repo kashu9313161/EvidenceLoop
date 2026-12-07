@@ -292,6 +292,7 @@ def ingest_github_repository(
     token: str | None = None,
     user_id: str | None = None,
     commit: str | None = None,
+    max_files: int | None = None,
 ) -> dict:
     """Preflight, then fetch only the files to analyse.
 
@@ -310,6 +311,8 @@ def ingest_github_repository(
     5,000-an-hour limit) and private repositories they can read are allowed. A private
     repository's snapshot is that user's alone: its id ends in `!<user_id>` and it records them
     as its owner. Without a token, private repositories are refused as before.
+
+    `max_files` lowers the source-file limit for this request (the public demo's 500).
     """
     owner, name, pinned = parse_github_reference(url)
     if commit is not None:
@@ -344,7 +347,7 @@ def ingest_github_repository(
         # pinned commit that is no longer the tip), nothing more.
         if _prepare_destination(snapshot_id, destination):
             return stored(snapshot_id, destination, sha)
-        plan = preflight.preflight(client, owner, name, sha, scope)
+        plan = preflight.preflight(client, owner, name, sha, scope, max_files=max_files)
 
     if on_plan is not None:
         on_plan(plan.to_dict())

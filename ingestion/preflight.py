@@ -466,6 +466,7 @@ def _check_listed(count: int) -> None:
 
 
 def preflight(client: httpx.Client, owner: str, name: str, sha: str,
-              scope: str | None = None) -> Plan:
+              scope: str | None = None, max_files: int | None = None) -> Plan:
     entries = fetch_tree(client, owner, name, sha)
-    return build_plan(entries, owner=owner, name=name, commit_sha=sha, scope=scope)
+    return build_plan(entries, owner=owner, name=name, commit_sha=sha, scope=scope,
+                      max_files=max_files)

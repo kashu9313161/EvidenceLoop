@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { DemoBanner } from './components/DemoBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Home } from './pages/Home'
 import { Repos } from './pages/Repos'
@@ -10,6 +11,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <ErrorBoundary>
+      <DemoBanner />
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/repos" element={<Repos />} />

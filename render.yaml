@@ -1,0 +1,30 @@
+# Render Blueprint: EvidenceLoop as a public demo (README, "Deploy").
+# The default instance type is the smallest paid one, the cheapest that can keep a persistent
+# disk. For the free type, set `plan: free` and delete the `disk:` block: data/ is then lost
+# whenever the service sleeps or restarts (see README).
+services:
+  - type: web
+    name: evidenceloop-demo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: EL_DEMO
+        value: "1"
+      - key: EL_DEMO_DAILY_USD
+        value: "1.00"
+      # Render's proxy adds the visitor's address to X-Forwarded-For (check /api/health's
+      # rate limit behaves per visitor after the first deploy; README, "Deploy").
+      - key: EL_TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+    disk:
+      name: evidenceloop-data
+      mountPath: /app/data
+      sizeGB: 5

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from analysis.pipeline import AnalysisError
 from analysis.understanding.report import ReportError, load_report, run_full_analysis
+from core import demo
 from ingestion.service import (
     IngestionError,
     NeedsScope,
@@ -66,9 +67,17 @@ def _serve(host: str, port: int) -> None:
     if host not in LOOPBACK:
         # The server must answer to the name people will use to reach it.
         names = {host} if host not in {"", "0.0.0.0", "::"} else {socket.gethostname()}
+        # Names set in the environment (a domain in front of a container) are kept, and on
+        # Render the public host name is known.
+        names |= {n.strip() for n in os.environ.get("EVIDENCELOOP_ALLOWED_HOSTS", "").split(",")
+                  if n.strip()}
+        if os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip():
+            names.add(os.environ["RENDER_EXTERNAL_HOSTNAME"].strip())
         os.environ["EVIDENCELOOP_ALLOWED_HOSTS"] = ",".join(sorted(names))
         print("Warning: EvidenceLoop has no login. Anyone who can reach this address can "
-              "read every analysed repository.", file=sys.stderr)
+              "read every analysed repository."
+              + ("" if demo.demo_enabled() else " Set EL_DEMO=1 for a public demo."),
+              file=sys.stderr)
     shown = "127.0.0.1" if host in LOOPBACK else host
     print(f"EvidenceLoop is running on http://{shown}:{port}")
     uvicorn.run("api.main:app", host=host, port=port)

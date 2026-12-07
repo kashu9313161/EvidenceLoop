@@ -1,0 +1,20 @@
+# docker compose up   ->  http://localhost:8000
+# Keys and options come from .env (copy .env.example); every one is optional.
+services:
+  evidenceloop:
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+    image: evidenceloop:local
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - evidenceloop-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  evidenceloop-data:

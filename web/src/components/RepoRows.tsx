@@ -34,7 +34,8 @@ export function RecentRow({ repo }: { repo: RepoSummary }) {
 }
 
 /** The full row: summary sentence, issues, source files, commit, and Remove. */
-export function FullRow({ repo, onRemove }: { repo: RepoSummary; onRemove: (repo: RepoSummary) => void }) {
+/** `onRemove` is left out in the public demo, where Remove is off. */
+export function FullRow({ repo, onRemove }: { repo: RepoSummary; onRemove?: (repo: RepoSummary) => void }) {
   return (
     <div className="repo-item">
       <Link to={workspacePath(repo.snapshot_id)} className="repo-row">
@@ -55,10 +56,12 @@ export function FullRow({ repo, onRemove }: { repo: RepoSummary; onRemove: (repo
           <span>{timeAgo(lastActivity(repo))}</span>
         </span>
       </Link>
-      <button type="button" className="link-btn repo-remove" onClick={() => onRemove(repo)}
-        aria-label={`Remove ${repo.owner ? `${repo.owner}/` : ''}${repo.name} from EvidenceLoop`}>
-        Remove
-      </button>
+      {onRemove && (
+        <button type="button" className="link-btn repo-remove" onClick={() => onRemove(repo)}
+          aria-label={`Remove ${repo.owner ? `${repo.owner}/` : ''}${repo.name} from EvidenceLoop`}>
+          Remove
+        </button>
+      )}
     </div>
   )
 }
