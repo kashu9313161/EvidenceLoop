@@ -22,3 +22,6 @@ data/
 web/node_modules/
 web/dist/
 *.egg-info/
+
+# benchmark runner: its save-in-progress file
+evaluation/*/results/*.tmp

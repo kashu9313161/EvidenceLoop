@@ -17,6 +17,8 @@ from retrieval.evidence import EvidenceItem
 from retrieval.source import SnapshotFiles, range_sha256
 
 VERIFIED, INSUFFICIENT, REJECTED = "verified", "insufficient", "rejected"
+# Claims nobody checked: benchmark configurations that skip verification (never shown in the UI).
+UNVERIFIED = "unverified"
 
 
 @dataclass
