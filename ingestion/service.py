@@ -38,7 +38,8 @@ __all__ = [
     "PRIORITY", "WINDOWS_RESERVED_NAMES", "IngestionError", "NeedsScope", "PrivateRepository",
     "atomic_extract_archive",
     "classify_file", "ingest_folder", "ingest_github_repository", "ingest_zip_bytes",
-    "ingest_zip_file", "ingest_zip_path", "is_ignored_path", "parse_github_url",
+    "ingest_zip_file", "ingest_zip_path", "is_ignored_path", "parse_github_reference",
+    "parse_github_url",
     "safe_extract_archive", "safe_relative_path",
 ]
 
@@ -67,6 +68,19 @@ GITHUB_SUBPAGES = {"tree", "blob", "commit", "commits", "issues", "pulls", "pull
 
 
 def parse_github_url(url: str) -> tuple[str, str]:
+    """(owner, repository) named by a GitHub URL. A pinned commit in it is still validated."""
+    owner, repository, _ = parse_github_reference(url)
+    return owner, repository
+
+
+def parse_github_reference(url: str) -> tuple[str, str, str | None]:
+    """(owner, repository, commit SHA or None) named by a GitHub URL.
+
+    A commit is pinned by `/commit/<sha>`, or by `/tree/<sha>` or `/blob/<sha>/...` (GitHub's
+    permalinks) when that segment is a full SHA. A `/commit/` link that names anything else is
+    refused rather than read as the default branch. Whether the commit is in the repository is
+    checked against GitHub later (`preflight.resolve_commit`).
+    """
     parsed = urlparse(url.strip())
 
     if parsed.scheme != "https":
@@ -85,10 +99,18 @@ def parse_github_url(url: str) -> tuple[str, str]:
         raise IngestionError("Fragments are not allowed.")
 
     parts = parsed.path.strip("/").split("/")
+    commit: str | None = None
 
     # A link copied from inside the repository (a folder, a file, its issues) names the
     # repository in its first two segments; the whole repository is analysed.
     if len(parts) > 2 and parts[2] in GITHUB_SUBPAGES and ".." not in parts:
+        if parts[2] == "commit":
+            if len(parts) != 4:
+                raise IngestionError("Expected: https://github.com/owner/repository/commit/<sha>")
+            commit = preflight.validate_commit_sha(parts[3])
+        elif parts[2] in {"tree", "blob"} and len(parts) > 3 and preflight.COMMIT_SHA.fullmatch(
+                parts[3]):
+            commit = parts[3]
         parts = parts[:2]
 
     if len(parts) != 2:
@@ -105,7 +127,7 @@ def parse_github_url(url: str) -> tuple[str, str]:
     if owner in {".", ".."} or repository in {".", ".."}:
         raise IngestionError("Invalid repository path.")
 
-    return owner, repository
+    return owner, repository, commit
 
 
 def scope_suffix(scope: str | None) -> str:
@@ -269,8 +291,15 @@ def ingest_github_repository(
     git: str | None | bool = True,
     token: str | None = None,
     user_id: str | None = None,
+    commit: str | None = None,
 ) -> dict:
     """Preflight, then fetch only the files to analyse.
+
+    The default branch's current commit is analysed, unless `url` pins one
+    (`/commit/<sha>`, see `parse_github_reference`) or `commit` names one; GitHub must confirm
+    it is in the default branch's history. Either way the snapshot id is
+    `github:owner/name@<sha>`, so a pinned commit and the same commit reached as the branch tip
+    are one snapshot.
 
     `scope` is a folder path, PRIORITY ("*": over the limits, take the most important files)
     or None. Raises NeedsScope (with the plan) when the source is over the limits and no scope
@@ -282,7 +311,12 @@ def ingest_github_repository(
     repository's snapshot is that user's alone: its id ends in `!<user_id>` and it records them
     as its owner. Without a token, private repositories are refused as before.
     """
-    owner, name = parse_github_url(url)
+    owner, name, pinned = parse_github_reference(url)
+    if commit is not None:
+        preflight.validate_commit_sha(commit)
+        if pinned is not None and pinned != commit:
+            raise IngestionError(f"The URL names commit {pinned}, but {commit} was asked for.")
+        pinned = commit
     scope = preflight.normalise_scope(scope)
     repository_id = f"github:{owner}/{name}"
 
@@ -301,11 +335,13 @@ def ingest_github_repository(
 
     with preflight.open_client(transport, token) as client:
         metadata, sha = preflight.resolve_commit(client, owner, name,
-                                                 allow_private=bool(token and user_id))
+                                                 allow_private=bool(token and user_id),
+                                                 commit=pinned)
         if metadata.get("private") is True:
             owner_user_id = user_id
         snapshot_id, destination = place(sha, scope)
-        # Asking again for an unchanged repository costs two small API calls, nothing more.
+        # Asking again for an unchanged repository costs two small API calls (three for a
+        # pinned commit that is no longer the tip), nothing more.
         if _prepare_destination(snapshot_id, destination):
             return stored(snapshot_id, destination, sha)
         plan = preflight.preflight(client, owner, name, sha, scope)

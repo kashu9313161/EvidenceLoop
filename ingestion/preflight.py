@@ -1,6 +1,6 @@
 """Decide what to analyse in a GitHub repository before downloading any of it.
 
-1. Resolve the default branch to a commit SHA.
+1. Resolve the default branch to a commit SHA, or confirm that a pinned commit is in its history.
 2. List every file at that commit with its size (the git tree API; folder by folder when the
    recursive listing is truncated).
 3. Classify each path with `ingestion.rules`, then apply the scope and the source limits.
@@ -29,6 +29,10 @@ from ingestion import rules
 from ingestion.rules import IngestionError, human_bytes, safe_relative_path
 
 GITHUB_API = "https://api.github.com"
+
+# A full commit SHA as GitHub writes it. Pinned commits must match exactly: no short SHAs, no
+# upper case, nothing a URL could smuggle in.
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 # `scope` value meaning "everything, but if it's over the limit pick the most important files".
 PRIORITY = "*"
@@ -346,10 +350,24 @@ def _get_json(client: httpx.Client, path: str) -> dict:
     return response.json()
 
 
+def validate_commit_sha(value: object) -> str:
+    """`value` if it is a full commit SHA (40 lowercase hex characters), else IngestionError."""
+    if not isinstance(value, str) or not COMMIT_SHA.fullmatch(value):
+        raise IngestionError("A commit must be named by its full 40-character SHA, in lowercase "
+                             "hex.")
+    return value
+
+
 def resolve_commit(client: httpx.Client, owner: str, name: str,
-                   allow_private: bool = False) -> tuple[dict, str]:
+                   allow_private: bool = False, commit: str | None = None) -> tuple[dict, str]:
     """The repository's metadata and the commit SHA its default branch points at. A private
-    repository is allowed only when the client carries a signed-in user's token."""
+    repository is allowed only when the client carries a signed-in user's token.
+
+    With `commit`, that commit instead, once GitHub confirms it is in the default branch's
+    history. Asking only whether GitHub knows the SHA is not enough: GitHub serves commits from
+    every fork of a repository under the parent's name, so a fork's commit would be stored as
+    the parent's snapshot."""
+    pinned = None if commit is None else validate_commit_sha(commit)
     with github_errors():
         metadata = _get_json(client, f"/repos/{owner}/{name}")
         private = metadata.get("private")
@@ -360,11 +378,32 @@ def resolve_commit(client: httpx.Client, owner: str, name: str,
             raise IngestionError("Default branch not found.")
         # The branch name comes from the repository's owner: encode it, so a `#` or `?` in it
         # can't change which URL is requested.
-        commit = _get_json(client, f"/repos/{owner}/{name}/commits/{quote(str(branch), safe='/')}")
-        sha = commit.get("sha")
-        if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        head = _get_json(client, f"/repos/{owner}/{name}/commits/{quote(str(branch), safe='/')}")
+        sha = head.get("sha")
+        if not isinstance(sha, str) or not COMMIT_SHA.fullmatch(sha):
             raise IngestionError("GitHub did not return a valid commit SHA.")
-        return metadata, sha
+        if pinned is None or pinned == sha:
+            return metadata, sha
+        _confirm_in_history(client, owner, name, str(branch), sha, pinned)
+        return metadata, pinned
+
+
+def _confirm_in_history(client: httpx.Client, owner: str, name: str, branch: str, tip: str,
+                        pinned: str) -> None:
+    """Raise unless `pinned` is an ancestor of `tip`, the default branch's commit. Both are
+    validated SHAs, so the compare URL needs no encoding."""
+    response = client.get(f"{GITHUB_API}/repos/{owner}/{name}/compare/{tip}...{pinned}")
+    if response.status_code in (404, 422):
+        raise IngestionError(f"Commit {pinned} was not found in {owner}/{name}.")
+    response.raise_for_status()
+    comparison = response.json()
+    # "behind": the pinned commit is behind the tip, so the branch contains it. The merge base
+    # of a commit and its descendant is the commit itself.
+    base = (comparison.get("merge_base_commit") or {}).get("sha")
+    if comparison.get("status") != "behind" or base != pinned:
+        raise IngestionError(f"Commit {pinned} is not in the history of {owner}/{name}'s default "
+                             f"branch ({branch}). Only commits on the default branch can be "
+                             "analysed.")
 
 
 def _entries_from(items: list[dict], prefix: str) -> tuple[list[Entry], list[tuple[str, str]]]:

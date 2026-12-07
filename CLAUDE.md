@@ -61,6 +61,8 @@ pytest tests/test_ingestion.py::test_reject_path_traversal -q   # single test
 
 python -m cli.main serve                                  # web app on http://127.0.0.1:8000
 python -m cli.main analyze https://github.com/owner/repo  # or owner/repo, or a local .zip
+python -m cli.main analyze owner/repo --commit <sha>      # a pinned commit (or a /commit/<sha> URL,
+                                                          # or the snapshot id "github:owner/repo@<sha>")
 python -m cli.main report "<snapshot_id>"                 # headline, areas, issues as text
 python -m cli.main coverage "<snapshot_id>"
 
@@ -85,7 +87,10 @@ project folder. All limits, supported extensions and ignored names live in `core
 **Ingestion (`ingestion/service.py`)** treats every repository as untrusted input. Nothing is executed:
 - GitHub: resolve the default branch to a commit SHA, list the tree (folder by folder if GitHub truncates it, never
   descending into `node_modules`/`venv`), build a `Plan`, then fetch only its selected files (`fetch.fetch_plan`).
-  Only public repos are accepted. `ingest_github_repository` takes an `httpx` `transport` (one fake serves
+  A commit can be pinned instead (`/commit/<sha>`, or a `/tree/` or `/blob/` permalink, via `parse_github_reference`;
+  `commit=` / `--commit`): only a full 40-character lowercase SHA, and `resolve_commit` asks GitHub's compare API that
+  it is in the default branch's history (GitHub serves a fork's commits under the parent's name). The snapshot id is
+  the same `github:owner/name@<sha>` either way. Only public repos are accepted. `ingest_github_repository` takes an `httpx` `transport` (one fake serves
   api.github.com and raw.githubusercontent.com; see `github_transport` in `tests/test_ingestion.py`).
 - `safe_extract_archive` (`ingestion/archive.py`) validates **every entry before writing anything**. It rejects
   traversal, absolute paths, Windows reserved names, duplicate and case-insensitive-duplicate paths and too many
