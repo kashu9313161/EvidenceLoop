@@ -27,9 +27,20 @@ Facts (symbols, imports, calls)
    │     └─ analysis/understanding/insights.py  issue rules with evidence
    ▼
 Report (one JSON document per snapshot, plus graph_nodes / graph_edges)
-   │  api/main.py            jobs with progress, report, file, search; serves web/dist
+   │  api/main.py            jobs with progress, report, file, search, ask; serves web/dist
    ▼
-web/ (React)               Home → Workspace: Overview · Map · Issues · Files
+web/ (React)               Home → Workspace: Overview · Map · Issues · Files, plus Ask
+
+Ask (intelligence/ask.py)
+   │  retrieval/router.py    lookups ("where is X", "what calls X", "which files use X")
+   │                         answered from symbols, calls, imports and the graph: no AI
+   │  retrieval/evidence.py  open questions: numbered, hashed, secret-redacted code excerpts
+   │                         from symbol, full-text and path hits, graph neighbours and issues
+   │  intelligence/providers/  the answering model returns claims that cite evidence ids
+   │  verification/checks.py each citation: id exists, path in snapshot, lines in range,
+   │                         text hash unchanged; any failure rejects the claim
+   ▼  intelligence/evaluators/  LLM judge or Jev scores support, contradiction, sufficiency
+Claims: verified, not enough evidence, or rejected
 ```
 
 ## Concepts
@@ -46,6 +57,10 @@ web/ (React)               Home → Workspace: Overview · Map · Issues · File
 | Coverage | What was read, indexed, skipped and why, plus how many imports resolved. For a big repository, "analysed N of M source files" and the folders left out. |
 | Source file | A file EvidenceLoop reads: a supported type, not in a dependency/build folder, not data, models, media or archives, and at most 1 MB. Limits count only these. |
 | Scope | For a repository with more source than one analysis takes: one folder, or `*` (the most important files: manifests and READMEs, entry points, then the shallowest paths). |
+| Pinned commit | `analyze owner/repo --commit <sha>` or a `/commit/<sha>` URL analyses that exact commit; GitHub must confirm it is in the default branch's history. |
+| Function card | Five questions about a function (what it is for, what goes in, what happens, what comes out, why), answered from its code, the call graph and call sites; with an AI key, written by the model and checked. |
+| Lookup | An Ask question answered straight from the index ("where is X", "what calls X"), with no AI call. |
+| Claim | One statement in an Ask answer, citing evidence ids. **Verified**: citations check out and the evaluator agrees. **Not enough evidence**: a score missed its threshold (including a contradiction), or the evaluator couldn't run or the budget ran out. **Rejected**: a citation failed its checks. |
 
 ## Safety and privacy
 
@@ -72,8 +87,10 @@ web/ (React)               Home → Workspace: Overview · Map · Issues · File
   its most important files.
 - A `GITHUB_TOKEN`, if set, is sent only to api.github.com (5,000 requests an hour instead of 60).
 - Possible credentials are shown redacted.
-- Everything runs locally. No repository content leaves the machine (the planned Ask feature will send only cited
-  snippets, recorded in a send log).
+- Everything runs locally. Without an AI key, no repository content leaves the machine. With one, file
+  explanations send that file's code (trimmed, likely secrets removed) and open questions in Ask send the question
+  and up to 12 numbered excerpts, then each claim with the code it cites to the judge. Every call is recorded with
+  its exact prompt in the `provider_sends` table and shown under "What was sent". Lookups never call a model.
 
 ## Running it
 
@@ -93,13 +110,14 @@ Command line without the browser:
 
 ```bash
 python -m cli.main analyze pallets/itsdangerous
+python -m cli.main analyze pallets/itsdangerous --commit 672971d66a2ef9f85151e53283113f33d642dabd
 python -m cli.main analyze path/to/project.zip
 python -m cli.main analyze krishnaik06/The-Grand-Complete-Data-Science-Materials --scope "ML Projects"
 python -m cli.main list
 python -m cli.main report "github:pallets/itsdangerous@<sha>"
 ```
 
-Checks: `ruff check .` and `pytest -q` (offline), and `npm run build` in `web/`.
+Checks: `ruff check .` and `pytest -q` (offline), and `npm test` and `npm run build` in `web/`. Docker: `docker compose up --build`; see [DEPLOY.md](DEPLOY.md) for the public demo mode.
 
 ## Adding an issue rule
 
@@ -109,8 +127,9 @@ Checks: `ruff check .` and `pytest -q` (offline), and `npm run build` in `web/`.
 3. Add it to `generate()`, bump `REPORT_VERSION` in `report.py` so stored reports rebuild, and add a test in
    `tests/test_understanding.py`.
 
-## What it is not (yet)
+## What it is not
 
-Not a linter replacement, not a security scanner, and not an AI chat over your files. Questions answered with
-verified evidence (Ask), deeper scanners, AI summaries and the Obsidian export are next; see
+Not a linter replacement and not a security scanner. Ask is not a free-form chat either: every answer is either
+read from the index or made of claims that cite the repository's code, and each claim is checked before it is
+shown as verified. Deeper scanners, AI summaries of areas and flows, and the Obsidian export are next; see
 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
