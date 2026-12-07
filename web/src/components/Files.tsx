@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, type FileDetail, type FileInfo, type Report } from '../api'
+import { cardFor } from '../cardRows'
 import { plainFileNote } from '../fileNote'
 import { fileName, plural } from '../util'
 import { Rich, Sev } from './bits'
 import { CodeBlock } from './CodeBlock'
 import { FileExplanation } from './FileExplanation'
+import { FunctionCard } from './FunctionCard'
 
 interface Props {
   report: Report
@@ -14,39 +16,55 @@ interface Props {
   onOpenIssue: (id: string) => void
 }
 
+/** A row in the tree: analysed code, or a text file (README, docs, config) shown as text. */
+type TreeFile = Pick<FileInfo, 'path' | 'name' | 'status' | 'role_label' | 'role_reason' | 'severity'> & {
+  text?: boolean
+}
+
 interface Folder {
   name: string
   path: string
   folders: Map<string, Folder>
-  files: FileInfo[]
+  files: TreeFile[]
+  hasCode: boolean
 }
 
-function buildTree(files: FileInfo[]): Folder {
-  const root: Folder = { name: '', path: '', folders: new Map(), files: [] }
+function buildTree(files: TreeFile[]): Folder {
+  const root: Folder = { name: '', path: '', folders: new Map(), files: [], hasCode: false }
   for (const file of files) {
     const parts = file.path.split('/')
     let node = root
+    if (!file.text) root.hasCode = true
     parts.slice(0, -1).forEach((part, index) => {
       if (!node.folders.has(part)) {
         node.folders.set(part, {
-          name: part, path: parts.slice(0, index + 1).join('/'), folders: new Map(), files: [],
+          name: part, path: parts.slice(0, index + 1).join('/'), folders: new Map(), files: [], hasCode: false,
         })
       }
       node = node.folders.get(part)!
+      if (!file.text) node.hasCode = true
     })
     node.files.push(file)
   }
   return root
 }
 
+const textFile = (path: string): TreeFile => ({
+  path, name: path.split('/').pop() ?? path, status: 'indexed', role_label: 'Text',
+  role_reason: 'not analysed code; shown as text and included in search', severity: null, text: true,
+})
+
 const SEVERITY_COLOUR = { high: 'var(--signal)', medium: 'var(--amber)', low: 'var(--low)' }
 
-function TreeFolder({ folder, selected, onOpen, closed, toggle }: {
+/** Folders with code start open and text-only folders (docs) start closed; a click flips that.
+ * While filtering, every folder is open. */
+function TreeFolder({ folder, selected, onOpen, toggled, toggle, filtering }: {
   folder: Folder
   selected: string | null
   onOpen: (path: string) => void
-  closed: Set<string>
+  toggled: Set<string>
   toggle: (path: string) => void
+  filtering: boolean
 }) {
   const folders = [...folder.folders.values()].sort((a, b) => a.name.localeCompare(b.name))
   const files = [...folder.files].sort((a, b) => a.name.localeCompare(b.name))
@@ -60,14 +78,15 @@ function TreeFolder({ folder, selected, onOpen, closed, toggle }: {
           shown = [...shown.folders.values()][0]
           label += `/${shown.name}`
         }
-        const isClosed = closed.has(shown.path)
+        const isClosed = !filtering && (shown.hasCode ? toggled.has(shown.path) : !toggled.has(shown.path))
         return (
           <li key={shown.path}>
             <button className="folder" onClick={() => toggle(shown.path)} aria-expanded={!isClosed}>
               <span aria-hidden="true">{isClosed ? '▸' : '▾'}</span> {label}
             </button>
             {!isClosed && (
-              <TreeFolder folder={shown} selected={selected} onOpen={onOpen} closed={closed} toggle={toggle} />
+              <TreeFolder folder={shown} selected={selected} onOpen={onOpen} toggled={toggled} toggle={toggle}
+                filtering={filtering} />
             )}
           </li>
         )
@@ -75,7 +94,7 @@ function TreeFolder({ folder, selected, onOpen, closed, toggle }: {
       {files.map((file) => (
         <li key={file.path}>
           <button
-            className={`file ${selected === file.path ? 'selected' : ''} ${file.status === 'failed' ? 'muted' : ''}`}
+            className={`file ${selected === file.path ? 'selected' : ''} ${file.status === 'failed' ? 'muted' : ''} ${file.text ? 'text' : ''}`}
             onClick={() => onOpen(file.path)}
             aria-current={selected === file.path ? 'true' : undefined}
             title={`${file.role_label}: ${file.role_reason}`}
@@ -94,15 +113,18 @@ function TreeFolder({ folder, selected, onOpen, closed, toggle }: {
 
 export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
   const [filter, setFilter] = useState('')
-  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [detail, setDetail] = useState<FileDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [range, setRange] = useState<[number, number] | null>(null)
+  // The function whose card is open, and the lines a hovered step lights up.
+  const [card, setCard] = useState<string | null>(null)
+  const [hover, setHover] = useState<[number, number] | null>(null)
 
-  const files = useMemo(
-    () => report.files.filter((f) => !filter || f.path.toLowerCase().includes(filter.toLowerCase())),
-    [report, filter],
-  )
+  const files = useMemo(() => {
+    const all: TreeFile[] = [...report.files, ...(report.coverage.indexed_files ?? []).map(textFile)]
+    return all.filter((f) => !filter || f.path.toLowerCase().includes(filter.toLowerCase()))
+  }, [report, filter])
   const tree = useMemo(() => buildTree(files), [files])
   const selectedPath = path ?? report.summary.key_files[0]?.path ?? report.files[0]?.path ?? null
   const info = report.files.find((f) => f.path === selectedPath) ?? null
@@ -113,6 +135,7 @@ export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
     setDetail(null)
     setError(null)
     setRange(null)
+    setHover(null)
     api.file(report.snapshot.id, selectedPath)
       .then((d) => { if (!cancelled) setDetail(d) })
       .catch((e: Error) => { if (!cancelled) setError(e.message) })
@@ -122,11 +145,15 @@ export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
   useEffect(() => {
     if (line && info) {
       const fn = info.function_metrics.find((f) => f.start === line)
-      setRange(fn ? [fn.start, fn.end] : null)
+      if (fn) setRange([fn.start, fn.end])
+      else if (!range || line < range[0] || line > range[1]) setRange(null)
     }
+    // Python functions get a card: opened at their first line, kept while a line inside is shown.
+    setCard((current) => (info?.language === 'Python' ? cardFor(info.function_metrics, line, current) : null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [line, info])
 
-  const toggle = (p: string) => setClosed((prev) => {
+  const toggle = (p: string) => setToggled((prev) => {
     const next = new Set(prev)
     if (next.has(p)) next.delete(p)
     else next.add(p)
@@ -141,7 +168,8 @@ export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
       <nav className="tree" aria-label="Files">
         <input className="tree-filter" type="search" placeholder="Filter files" value={filter}
           onChange={(e) => setFilter(e.target.value)} aria-label="Filter files" />
-        <TreeFolder folder={tree} selected={selectedPath} onOpen={(p) => onOpen(p)} closed={closed} toggle={toggle} />
+        <TreeFolder folder={tree} selected={selectedPath} onOpen={(p) => onOpen(p)} toggled={toggled}
+          toggle={toggle} filtering={!!filter} />
         {files.length === 0 && <p className="faint" style={{ padding: 8 }}>No file matches.</p>}
       </nav>
 
@@ -155,21 +183,31 @@ export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
               <span className="faint" style={{ fontSize: 13.5, marginLeft: 6 }}>
                 {plural(info.loc, 'line')} of code, used by {plural(info.fan_in, 'file')}, uses {plural(info.fan_out, 'file')}
               </span>
-              <FileExplanation snapshotId={report.snapshot.id} file={info} collapsible
-                onOpenLine={(at) => onOpen(info.path, at)} />
             </header>
             <div className="file-panels">
-              <div className="file-code" data-scroller>
-                {error && <p className="muted" style={{ padding: 24 }}>{error}</p>}
-                {detail && detail.content == null && (
-                  <p className="muted" style={{ padding: 24 }}>This file can't be shown (binary or too large).</p>
+              <div className="file-main">
+                {card && (
+                  <FunctionCard key={card} snapshotId={report.snapshot.id} symbolId={card}
+                    onOpen={(p, at) => onOpen(p, at)} onHighlight={setHover}
+                    onClose={() => { setCard(null); setHover(null) }} />
                 )}
-                {detail?.content != null && (
-                  <CodeBlock code={detail.content.replace(/\n$/, '')} path={info.path}
-                    highlight={range} focus={line ?? range?.[0] ?? null} />
-                )}
-                {!detail && !error && <p className="faint" style={{ padding: 24 }}>Loading code…</p>}
+                <div className="file-code" data-scroller>
+                  {error && <p className="muted" style={{ padding: 24 }}>{error}</p>}
+                  {detail && detail.content == null && (
+                    <p className="muted" style={{ padding: 24 }}>This file can't be shown (binary or too large).</p>
+                  )}
+                  {detail?.content != null && (
+                    <CodeBlock code={detail.content.replace(/\n$/, '')} path={info.path}
+                      highlight={hover ?? range} focus={hover?.[0] ?? line ?? range?.[0] ?? null} />
+                  )}
+                  {!detail && !error && <p className="faint" style={{ padding: 24 }}>Loading code…</p>}
+                </div>
               </div>
+              {/* Its own column between the code and the rail; scrolls on its own, folds to its heading. */}
+              <aside className="file-explain-col" aria-label="What this file does">
+                <FileExplanation snapshotId={report.snapshot.id} file={info} collapsible
+                  onOpenLine={(at) => onOpen(info.path, at)} onHighlight={setHover} />
+              </aside>
               <aside className="file-side">
                 {issues.length > 0 && (
                   <div className="rel">
@@ -194,7 +232,12 @@ export function Files({ report, path, line, onOpen, onOpenIssue }: Props) {
                       const cx = complexity.get(`${symbol.name}@${symbol.start}`)
                       return (
                         <li key={`${symbol.name}-${symbol.start}`}>
-                          <button onClick={() => { setRange([symbol.start, symbol.end]); onOpen(info.path, symbol.start) }}
+                          <button onClick={() => {
+                            setRange([symbol.start, symbol.end])
+                            const fn = info.function_metrics.find((f) => f.start === symbol.start && f.name === symbol.name)
+                            if (fn?.id && info.language === 'Python') setCard(fn.id)
+                            onOpen(info.path, symbol.start)
+                          }}
                             title={`${symbol.kind}, lines ${symbol.start}–${symbol.end}`}
                             style={{ paddingLeft: 6 + (symbol.name.split('.').length - 1) * 12 }}>
                             <span className="nm">{symbol.name.split('.').pop()}{symbol.kind !== 'class' ? '()' : ''}</span>

@@ -13,18 +13,25 @@ export function currentTheme(): Theme {
   return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
 }
 
+/** Apply a theme everywhere on the page. `byUser`: the person chose it (so a signed-in account
+ * keeps it), rather than it being restored from their account. */
+export function applyTheme(next: Theme, byUser = false) {
+  document.documentElement.dataset.theme = next
+  try {
+    localStorage.setItem('el-theme', next)
+  } catch {
+    /* private mode: theme still applies for this visit */
+  }
+  window.dispatchEvent(new Event('el-theme'))
+  if (byUser) window.dispatchEvent(new CustomEvent('el-theme-chosen', { detail: next }))
+}
+
 export function useTheme(): [Theme, () => void] {
   const [theme, setTheme] = useState<Theme>(currentTheme)
   const toggle = useCallback(() => {
     const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark'
-    document.documentElement.dataset.theme = next
-    try {
-      localStorage.setItem('el-theme', next)
-    } catch {
-      /* private mode: theme still applies for this visit */
-    }
+    applyTheme(next, true)
     setTheme(next)
-    window.dispatchEvent(new Event('el-theme'))
   }, [])
   useEffect(() => {
     const sync = () => setTheme(currentTheme())
@@ -100,4 +107,17 @@ export function inlineCode(text: string): (string | { code: string })[] {
     }
   })
   return out
+}
+
+/** 1536 -> "1.5 KB"; 1.45e9 -> "1.4 GB". */
+export function formatBytes(size: number): string {
+  const units = ['bytes', 'KB', 'MB', 'GB']
+  let value = size
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  if (unit === 0) return `${Math.round(value)} bytes`
+  return `${value.toFixed(1).replace(/\.0$/, '')} ${units[unit]}`
 }

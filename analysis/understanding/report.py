@@ -30,6 +30,7 @@ from analysis.graph.builder import (
 from analysis.graph.resolver import JsResolver, js_aliases, package_names
 from analysis.python.quality import analyze_python
 from analysis.understanding import insights as insight_rules
+from analysis.understanding.calls import CallGraph, build_call_graph
 from analysis.understanding.profile import (
     ROLE_LABELS,
     STACK_CATALOG,
@@ -43,6 +44,7 @@ from analysis.understanding.profile import (
     short_name,
 )
 from core.textio import decode_text, detect_encoding
+from ingestion.rules import LEFT_OUT_REASONS
 from storage.database import get_connection, get_snapshot, initialize_database, snapshot_root
 
 
@@ -57,7 +59,7 @@ def distinct_names(paths: list[str]) -> list[str]:
     return out
 
 
-REPORT_VERSION = "2.3"
+REPORT_VERSION = "2.6"
 CODE_SUFFIXES = {".py": "Python", ".pyi": "Python", ".js": "JavaScript", ".jsx": "JavaScript",
                  ".mjs": "JavaScript", ".cjs": "JavaScript", ".ts": "TypeScript",
                  ".tsx": "TypeScript"}
@@ -73,6 +75,8 @@ CONFIG_NAMES = {"config.py", "settings.py", "conf.py", "constants.py", "configur
 ML_PACKAGES = {"sklearn", "torch", "tensorflow", "keras", "xgboost", "lightgbm", "catboost",
                "transformers", "jax"}
 SNIPPET_LINES = 14
+SNIPPET_CONTEXT = 3  # lines shown either side of a short flagged range
+SNIPPET_CONTEXT_BELOW = 4  # ranges shorter than this get context
 DOCKER_NAMES = {"dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml"}
 STDLIB_STACK = {"argparse", "sqlite3", "tkinter", "unittest"}
 ENTRY_ROLES = {"entry", "api", "ui", "script"}
@@ -90,6 +94,7 @@ RUN_NOT_IMPORT = {"uvicorn", "gunicorn", "pytest", "celery", "vite", "jest", "vi
                   "tailwindcss"}
 
 Progress = Callable[[str, int, int, str], None]
+CALL_EDGES_KEY = "_call_edges"
 
 
 class ReportError(Exception):
@@ -131,11 +136,17 @@ def _snippet(lines: list[str] | None, start: int, end: int, redact: bool = False
         return {"start": start, "lines": []}
     start = max(1, start)
     end = min(len(lines), max(start, end))
-    stop = min(end, start + SNIPPET_LINES - 1)
-    chunk = lines[start - 1 : stop]
+    if end - start < SNIPPET_CONTEXT_BELOW:
+        # A short range (a handler, an import) means little alone: show the lines around it.
+        first = max(1, start - SNIPPET_CONTEXT)
+        stop = min(len(lines), end + SNIPPET_CONTEXT)
+    else:
+        first = start
+        stop = min(end, start + SNIPPET_LINES - 1)
+    chunk = lines[first - 1 : stop]
     if redact:
         chunk = [insight_rules.redact_line(line) for line in chunk]
-    return {"start": start, "lines": chunk, "truncated": stop < end}
+    return {"start": first, "lines": chunk, "truncated": stop < end}
 
 
 # --------------------------------------------------------------------------- roles
@@ -287,6 +298,8 @@ class _Build:
     all_files: list[dict] = field(default_factory=list)
     imports_by_file: dict[str, list[dict]] = field(default_factory=dict)
     symbols_by_file: dict[str, list[dict]] = field(default_factory=dict)
+    calls_by_file: dict[str, list[dict]] = field(default_factory=dict)
+    call_graph: CallGraph = field(default_factory=CallGraph)
     code_rows: list[dict] = field(default_factory=list)
     files: dict[str, dict[str, Any]] = field(default_factory=dict)
     lines: dict[str, list[str]] = field(default_factory=dict)
@@ -366,15 +379,21 @@ def _load(b: _Build) -> None:
             "SELECT relative_path, kind, module, name, alias, level, line FROM imports "
             "WHERE snapshot_id = ? ORDER BY relative_path, line, import_id", (b.snapshot_id,))
         symbol_rows = connection.execute(
-            "SELECT relative_path, kind, name, qualified_name, start_line, end_line FROM symbols "
-            "WHERE snapshot_id = ? ORDER BY relative_path, start_line", (b.snapshot_id,))
+            "SELECT symbol_id, relative_path, kind, name, qualified_name, start_line, end_line "
+            "FROM symbols WHERE snapshot_id = ? ORDER BY relative_path, start_line",
+            (b.snapshot_id,))
         imports: dict[str, list[dict]] = defaultdict(list)
         for row in import_rows:
             imports[row["relative_path"]].append(dict(row))
         symbols: dict[str, list[dict]] = defaultdict(list)
         for row in symbol_rows:
             symbols[row["relative_path"]].append(dict(row))
-    b.imports_by_file, b.symbols_by_file = imports, symbols
+        calls: dict[str, list[dict]] = defaultdict(list)
+        for row in connection.execute(
+                "SELECT relative_path, callee, line, enclosing_symbol FROM calls "
+                "WHERE snapshot_id = ? ORDER BY relative_path, line, call_id", (b.snapshot_id,)):
+            calls[row["relative_path"]].append(dict(row))
+    b.imports_by_file, b.symbols_by_file, b.calls_by_file = imports, symbols, calls
     b.code_rows = [f for f in b.all_files
                    if PurePosixPath(f["relative_path"]).suffix.lower() in CODE_SUFFIXES
                    and f["status"] != "skipped"]
@@ -392,8 +411,8 @@ def _measure(b: _Build) -> None:
         if language == "Python" and text is not None and row["status"] == "analyzed":
             try:
                 quality = analyze_python(text, lines)
-            except (SyntaxError, ValueError, RecursionError):
-                quality = None
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                quality = None  # a crafted file can't stop the whole analysis
         b.files[path] = {
             "path": path, "language": language, "status": row["status"],
             "failure": row["skip_reason"] if row["status"] == "failed" else None,
@@ -427,6 +446,14 @@ def _map(b: _Build) -> None:
     b.tests_of = tests_of
     b.tested = _reached_through_packages(b.graph, set(tests_of))
     b.step("graph", 1, 1, f"{len(b.graph_result.edges)} connections")
+
+
+def _calls(b: _Build) -> None:
+    """Which function calls which (Python), resolved through each file's imports."""
+    python = {p for p, info in b.files.items()
+              if info["status"] == "analyzed" and info["language"] == "Python"}
+    b.call_graph = build_call_graph(python, b.symbols_by_file, b.imports_by_file,
+                                    b.calls_by_file)
 
 
 def _js_resolver(b: _Build, analyzed: list[str]) -> JsResolver:
@@ -673,6 +700,38 @@ def _flows(b: _Build) -> None:
     b.routes.sort(key=lambda r: r["supporting"])  # the project's own routes before tutorials'
 
 
+MAX_LISTED_SKIPS = 500
+
+
+def _scope(b: _Build) -> dict:
+    """How much of the source was analysed: all of it, one folder, or the most important files
+    of a repository over the limits, with the folders left out."""
+    keys = b.snapshot.keys() if hasattr(b.snapshot, "keys") else []
+    scope = b.snapshot["scope"] if "scope" in keys else None
+    left_out = [f["relative_path"] for f in b.all_files if f["skip_reason"] in LEFT_OUT_REASONS]
+    analysed = sum(1 for f in b.all_files if f["status"] != "skipped")
+    folders = Counter(p.split("/")[0] if "/" in p else "(top level)" for p in left_out)
+    total = analysed + len(left_out)
+    if not left_out:
+        sentence = f"All {total:,} source files were analysed."
+    else:
+        names = ", ".join(f"{name}/" if name != "(top level)" else name
+                          for name, _ in folders.most_common(6))
+        more = len(folders) - 6
+        sentence = (f"Analysed {analysed:,} of {total:,} source files"
+                    + (f" (the folder {scope}/)" if scope not in (None, "*") else "")
+                    + f". Left out: {names}" + (f" and {more} more folders" if more > 0 else "")
+                    + ".")
+    return {
+        "kind": None if scope is None else ("priority" if scope == "*" else "folder"),
+        "folder": scope if scope not in (None, "*") else None,
+        "source_files": total,
+        "analysed_source_files": analysed,
+        "left_out_folders": [{"folder": n, "files": c} for n, c in folders.most_common()],
+        "sentence": sentence,
+    }
+
+
 def _coverage(b: _Build) -> dict:
     statuses = Counter(f["status"] for f in b.all_files)
     skip_reasons = Counter(f["skip_reason"] or "Not analyzed"
@@ -687,10 +746,15 @@ def _coverage(b: _Build) -> dict:
         "skipped": statuses.get("skipped", 0),
         "failed": statuses.get("failed", 0),
         "skipped_by_reason": [{"reason": r, "files": n} for r, n in skip_reasons.most_common()],
+        # A huge repository skips tens of thousands of files: list the first few hundred.
         "skipped_files": [{"path": f["relative_path"], "reason": f["skip_reason"]}
-                          for f in b.all_files if f["status"] == "skipped"],
+                          for f in b.all_files if f["status"] == "skipped"][:MAX_LISTED_SKIPS],
+        "scope": _scope(b),
         "failed_files": [{"path": f["relative_path"], "reason": f["skip_reason"]}
                          for f in b.all_files if f["status"] == "failed"],
+        # Text that isn't analysed code (READMEs, docs, config): browsable and searchable.
+        "indexed_files": sorted(f["relative_path"] for f in b.all_files
+                                if f["status"] == "indexed"),
         "imports": {
             "internal_resolved": resolved,
             "internal_unresolved": unresolved,
@@ -783,8 +847,13 @@ def _facts(b: _Build, top: list[str]) -> list[str]:
         reached = len(b.tested & set(testable))
         direct = len(set(b.tests_of) & set(testable))
         via = f" ({direct} directly, the rest through the package)" if reached > direct else ""
-        facts.append(f"{plural(len(test_files), 'test file')} reach "
-                     f"{reached} of {len(testable)} modules{via}.")
+        tests = plural(len(test_files), "test file")
+        if testable:
+            facts.append(f"{tests} reach{'es' if len(test_files) == 1 else ''} "
+                         f"{reached} of {plural(len(testable), 'module')}{via}.")
+        else:
+            facts.append(f"There {'is' if len(test_files) == 1 else 'are'} {tests}, but no "
+                         "module with functions or classes for them to test.")
     else:
         facts.append("There are no automated tests.")
     severities = Counter(i["severity"] for i in b.insights)
@@ -810,7 +879,7 @@ def _summary(b: _Build, externals: list[dict]) -> dict:
             "path": path, "role": info["role"], "fan_in": fan_in(b.graph, path),
             "impact": reach,
             "why": f"{info['role_reason']}; {plural(reach, 'file')} "
-                   "depend on it directly or indirectly",
+                   f"depend{'s' if reach == 1 else ''} on it directly or indirectly",
         })
     qualities = [i["quality"] for i in b.files.values() if i.get("quality")]
     return {
@@ -831,7 +900,10 @@ def _summary(b: _Build, externals: list[dict]) -> dict:
             "functions": sum(len(q.functions) for q in qualities),
             "classes": sum(len(q.classes) for q in qualities),
             "connections": len(b.graph_result.edges),
-            "packages": sum(1 for e in externals if e["kind"] == "external"),
+            "packages": sum(1 for e in externals
+                            if e["kind"] == "external" and e["scope"] == "runtime"),
+            "dev_packages": sum(1 for e in externals
+                                if e["kind"] == "external" and e["scope"] == "development"),
             "insights": len(b.insights),
             "by_severity": dict(Counter(i["severity"] for i in b.insights)),
         },
@@ -853,11 +925,14 @@ def _files_json(b: _Build) -> list[dict]:
     graph = b.graph
     cycle_members = {p for cycle in b.graph_result.cycles for p in cycle}
     worst = _worst_severity(b)
+    call_counts = b.call_graph.counts()
     out = []
     for path in sorted(b.files):
         info = b.files[path]
         quality = info.get("quality")
         functions = quality.functions if quality else []
+        ids = {(s["qualified_name"], s["start_line"]): s["symbol_id"]
+               for s in b.symbols_by_file.get(path, [])}
         out.append({
             "path": path, "name": short_name(path), "language": info["language"],
             "status": info["status"], "failure": info["failure"], "area": b.area_for[path],
@@ -877,7 +952,11 @@ def _files_json(b: _Build) -> list[dict]:
             "severity": worst.get(path),
             "function_metrics": [
                 {"name": f.qualified_name, "start": f.start_line, "end": f.end_line,
-                 "complexity": f.complexity, "lines": f.lines, "nesting": f.max_nesting}
+                 "complexity": f.complexity, "lines": f.lines, "nesting": f.max_nesting,
+                 "id": (sid := ids.get((f.qualified_name, f.start_line))),
+                 "public": f.is_public,
+                 "callers": call_counts.get(sid, {}).get("callers", 0),
+                 "callees": call_counts.get(sid, {}).get("callees", 0)}
                 for f in functions
             ],
         })
@@ -911,15 +990,22 @@ def build_report(snapshot_id: str, progress: Progress | None = None) -> dict:
         ).fetchone())
     b = _Build(snapshot_id, snapshot, repo, resolve_root(snapshot), progress)
 
-    for stage in (_load, _measure, _map, _project_files, _stack, _roles, _insights, _areas,
-                  _flows):
+    for stage in (_load, _measure, _map, _calls, _project_files, _stack, _roles, _insights,
+                  _areas, _flows):
         stage(b)
 
+    # A package is a runtime dependency only if production code imports it for real; one used
+    # only by tests, docs or examples, or only for type hints, is for development.
+    # The project's own code that runs when it's used: no tests, examples, docs, or build
+    # scripts like setup.py (which import setuptools but aren't part of the package at runtime).
+    production = {p for p in b.core if b.files[p]["role"] not in {"build", "config", "docs"}}
     externals = sorted(
         ({"package": u.package, "kind": u.kind, "files": len(u.files),
+          "scope": "runtime" if u.runtime_files & production else "development",
           "display": STACK_CATALOG.get(u.package, (u.package, ""))[0]}
          for u in b.graph_result.externals.values()),
-        key=lambda e: (e["kind"] != "external", -e["files"], e["package"]),
+        key=lambda e: (e["kind"] != "external", e["scope"] != "runtime", -e["files"],
+                       e["package"]),
     )
     files_json = _files_json(b)
     return {
@@ -937,6 +1023,15 @@ def build_report(snapshot_id: str, progress: Progress | None = None) -> dict:
         "files": files_json,
         "graph": _graph_json(b, files_json),
         "insights": b.insights,
+        "calls": {
+            "resolved": len(b.call_graph.edges),
+            "confirmed": sum(e.tier == "confirmed" for e in b.call_graph.edges),
+            "inferred": sum(e.tier == "inferred" for e in b.call_graph.edges),
+            "unresolved": b.call_graph.unresolved, "dynamic": b.call_graph.dynamic,
+        },
+        # Written to graph_nodes / graph_edges by save_report, never stored in the report.
+        CALL_EDGES_KEY: [(e.caller, e.callee, e.path, e.line, e.tier)
+                         for e in b.call_graph.edges],
         "dependencies": {
             "external": externals,
             "manifests": [{"path": m.path, "kind": m.kind,
@@ -953,6 +1048,7 @@ def build_report(snapshot_id: str, progress: Progress | None = None) -> dict:
 
 def save_report(snapshot_id: str, report: dict) -> None:
     initialize_database()
+    call_edges = report.pop(CALL_EDGES_KEY, [])
     with get_connection() as connection:
         connection.execute("DELETE FROM analysis_reports WHERE snapshot_id = ?", (snapshot_id,))
         connection.execute(
@@ -975,6 +1071,50 @@ def save_report(snapshot_id: str, report: dict) -> None:
               e["kind"], e["source"], min(e["lines"]), max(e["lines"]), e["tier"])
              for e in report["graph"]["edges"]],
         )
+        _save_call_edges(connection, snapshot_id, call_edges)
+
+
+def _save_call_edges(connection, snapshot_id: str, edges: list) -> None:
+    """Symbol nodes (`snapshot::path::qualified_name`) and `calls` edges between them."""
+    rows = {}
+    for caller, callee, *_ in edges:
+        for sid in (caller, callee):
+            path, _, qualified = sid.partition("::")
+            rows[sid] = (f"{snapshot_id}::{sid}", snapshot_id, "symbol",
+                         qualified.split("@")[0], path)
+    connection.executemany(
+        "INSERT OR IGNORE INTO graph_nodes (node_id, snapshot_id, node_type, name, file_path, "
+        "start_line, end_line) VALUES (?, ?, ?, ?, ?, NULL, NULL)", list(rows.values()))
+    connection.executemany(
+        "INSERT INTO graph_edges (snapshot_id, source_node_id, target_node_id, relationship, "
+        "source_path, start_line, end_line, extraction_method, evidence_status) "
+        "VALUES (?, ?, ?, 'calls', ?, ?, ?, 'call-resolution', ?)",
+        [(snapshot_id, f"{snapshot_id}::{caller}", f"{snapshot_id}::{callee}", path, line, line,
+          tier) for caller, callee, path, line, tier in edges],
+    )
+
+
+def call_edges(snapshot_id: str, symbol_id: str) -> dict[str, list[dict]]:
+    """Stored callers and callees of one symbol: {"callers": [...], "callees": [...]}, each
+    {"id", "path", "line", "tier"}, where path and line are where the call is."""
+    node = f"{snapshot_id}::{symbol_id}"
+    prefix = len(snapshot_id) + 2
+    initialize_database()
+    with get_connection() as connection:
+        callers = connection.execute(
+            "SELECT source_node_id AS other, source_path, start_line, evidence_status "
+            "FROM graph_edges WHERE snapshot_id = ? AND relationship = 'calls' AND "
+            "target_node_id = ? ORDER BY source_path, start_line", (snapshot_id, node)).fetchall()
+        callees = connection.execute(
+            "SELECT target_node_id AS other, source_path, start_line, evidence_status "
+            "FROM graph_edges WHERE snapshot_id = ? AND relationship = 'calls' AND "
+            "source_node_id = ? ORDER BY start_line", (snapshot_id, node)).fetchall()
+
+    def rows(found) -> list[dict]:
+        return [{"id": r["other"][prefix:], "path": r["source_path"], "line": r["start_line"],
+                 "tier": r["evidence_status"]} for r in found]
+
+    return {"callers": rows(callers), "callees": rows(callees)}
 
 
 def load_report(snapshot_id: str) -> dict | None:

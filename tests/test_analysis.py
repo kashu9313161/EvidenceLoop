@@ -351,7 +351,7 @@ def test_pipeline_sets_file_statuses_and_stages(snapshot_id):
     assert files["src/pkg/broken.py"][0] == "failed"
     assert "Syntax error at line 1" in files["src/pkg/broken.py"][1]
     assert files["data.json"] == ("failed", "Binary content")
-    assert files["logo.png"] == ("skipped", "Unsupported file type")
+    assert files["logo.png"] == ("skipped", "Media or document")
 
     stages = {(r["relative_path"], r["stage"]): r["status"] for r in get_file_stages(snapshot_id)}
     assert stages[("src/pkg/core.py", "python_ast")] == "analyzed"
@@ -441,3 +441,60 @@ def test_missing_file_on_disk_is_failed_not_crash(snapshot_id, isolated_storage)
 def test_unknown_snapshot_raises(isolated_storage):
     with pytest.raises(AnalysisError, match="Unknown snapshot"):
         analyze_snapshot("zip-doesnotexist")
+
+
+def test_an_empty_handler_that_leaves_a_checked_fallback_is_not_swallowing():
+    from analysis.python.quality import analyze_python
+
+    fallback = ("def f(raw):\n    ts = None\n    try:\n        ts = int(raw)\n"
+                "    except Exception:\n        pass\n    if ts is None:\n"
+                "        raise ValueError('bad')\n    return ts\n")
+    swallowed = "def f():\n    try:\n        risky()\n    except Exception:\n        pass\n"
+    unused = ("def f(raw):\n    try:\n        x = int(raw)\n    except Exception:\n"
+              "        pass\n    return 1\n")
+    assert [s.rule for s in analyze_python(fallback).smells] == []
+    assert [s.rule for s in analyze_python(swallowed).smells] == ["swallowed_exception"]
+    assert [s.rule for s in analyze_python(unused).smells] == ["swallowed_exception"]
+
+
+# --------------------------------------------------------------------------- scale
+
+
+def _tree(tmp_path, count: int):
+    for i in range(count):
+        package = tmp_path / f"pkg{i % 7}"
+        package.mkdir(exist_ok=True)
+        (package / f"m{i}.py").write_text(f"import os\n\ndef f{i}(x):\n    return x + {i}\n",
+                                          encoding="utf-8")
+    return sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.py"))
+
+
+def test_parallel_parsing_gives_the_same_results_as_serial(tmp_path, monkeypatch):
+    from analysis import pipeline
+
+    paths = _tree(tmp_path, 30)
+    monkeypatch.setattr(pipeline, "PARALLEL_MIN_FILES", 10)
+    seen = []
+    parallel = pipeline.analyze_files(tmp_path, paths, lambda i, n, p: seen.append(i), workers=2)
+    serial = pipeline.analyze_files(tmp_path, paths, workers=1)
+    assert [r.relative_path for r in parallel] == paths
+    assert [(r.relative_path, r.status, r.stages, r.facts.symbols[0].name, r.indexable)
+            for r in parallel] == \
+        [(r.relative_path, r.status, r.stages, r.facts.symbols[0].name, r.indexable)
+         for r in serial]
+    assert seen == list(range(1, 31))
+
+
+def test_a_broken_pool_falls_back_to_serial(tmp_path, monkeypatch):
+    from analysis import pipeline
+
+    paths = _tree(tmp_path, 12)
+    monkeypatch.setattr(pipeline, "PARALLEL_MIN_FILES", 5)
+
+    class Broken:
+        def __init__(self, *a, **k):
+            raise OSError("no subprocesses here")
+
+    monkeypatch.setattr(pipeline, "ProcessPoolExecutor", Broken)
+    results = pipeline.analyze_files(tmp_path, paths, workers=4)
+    assert [r.status for r in results] == ["analyzed"] * 12

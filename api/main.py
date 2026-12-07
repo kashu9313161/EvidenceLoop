@@ -6,7 +6,13 @@ then open http://127.0.0.1:8000 (the built React app is served from web/dist).
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import mimetypes
 import os
+import re
+import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -26,20 +32,29 @@ from analysis.pipeline import AnalysisError
 from analysis.understanding import explain
 from analysis.understanding.explain import ExplainError
 from analysis.understanding.report import ReportError, load_report, run_full_analysis
+from api import auth
+from core import config
 from core.textio import decode_text
+from ingestion.rules import source_rules
 from ingestion.service import (
     IngestionError,
+    NeedsScope,
+    PrivateRepository,
+    ingest_folder,
     ingest_github_repository,
-    ingest_zip_bytes,
+    ingest_zip_path,
     parse_github_url,
 )
 from intelligence.ask import AskError, answer_lookup, load_asks
 from intelligence.ask import ask as run_ask
+from intelligence.evaluators.choice import judge_description
 from intelligence.providers import Provider, ProviderError, ai_status, provider_for
 from storage.database import (
+    delete_snapshot,
     get_connection,
     get_snapshot,
     initialize_database,
+    like_literal,
     list_snapshots,
     list_symbols,
     search_symbols,
@@ -47,16 +62,24 @@ from storage.database import (
 )
 
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
+# Python's MIME table comes from the OS; Windows often lacks these, and the app is served with
+# `nosniff`, so the built assets must carry their real types.
+for _type, _ext in (("image/webp", ".webp"), ("image/avif", ".avif"),
+                    ("font/woff2", ".woff2"), ("text/javascript", ".js")):
+    mimetypes.add_type(_type, _ext)
 MAX_FILE_BYTES = 2 * 1024 * 1024
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_UPLOAD_BYTES = config.MAX_UPLOAD_BYTES  # a ZIP or a folder, streamed to a temp file
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 UNKNOWN_REPOSITORY = ("This repository isn't in EvidenceLoop any more. "
                       "Analyse it again from the home page.")
 
 app = FastAPI(title="EvidenceLoop", version="2.0.0",
               description="Evidence-backed repository intelligence")
+DEV_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}  # `npm run dev` (Vite)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=sorted(DEV_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -79,23 +102,129 @@ def _hostname(value: str) -> str:
     return (urlsplit(value if "//" in value else f"//{value}").hostname or "").lower()
 
 
+def trusted_origin(origin: str, host: str) -> bool:
+    """The page that sent a request is this app: same scheme-host-port as the server (the
+    port matters: another program on localhost:3000 is a different site), or the dev server."""
+    if origin in DEV_ORIGINS:
+        return True
+    parts = urlsplit(origin)
+    return parts.scheme in {"http", "https"} and parts.netloc.lower() == host.lower()
+
+
+# What browsers say about who started a request (Fetch Metadata). Anything but the app's own
+# pages ("same-origin") or the user typing the address ("none") was started by another page.
+OWN_FETCH_SITES = {"same-origin", "none"}
+
+MAX_BODY_BYTES = 1024 * 1024  # JSON requests are a few hundred bytes; uploads have their own cap
+UPLOAD_PATH = "/api/analyze/upload"
+FOLDER_UPLOAD_PATH = "/api/analyze/folder"
+UPLOAD_PATHS = {UPLOAD_PATH, FOLDER_UPLOAD_PATH}
+
+
+def _inline_script_hashes(index: Path) -> list[str]:
+    """CSP hashes of the inline scripts in the built page (the theme set before first paint), so
+    the policy can allow exactly those and no other inline script."""
+    try:
+        html = index.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [f"'sha256-{base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()}'"
+            for body in re.findall(r"<script>(.*?)</script>", html, re.S)]
+
+
+def content_security_policy() -> str:
+    scripts = " ".join(["'self'", *_inline_script_hashes(WEB_DIST / "index.html")])
+    return "; ".join([
+        "default-src 'self'",
+        f"script-src {scripts}",
+        "style-src 'self' 'unsafe-inline'",  # React and the code highlighter set style attributes
+        "img-src 'self' data: blob: https://avatars.githubusercontent.com",  # GitHub avatars
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",  # no other site can put this app in a frame (clickjacking)
+    ])
+
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": content_security_policy(),
+    "X-Frame-Options": "DENY",  # the same, for browsers that ignore frame-ancestors
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+async def security_headers(request: Request, call_next):
+    """Every response, refusals included: no framing by other sites, a content security
+    policy, no content-type sniffing and no referrer. Bodies larger than any real request are
+    refused before they are read (the upload routes allow MAX_UPLOAD_BYTES)."""
+    length = request.headers.get("content-length", "")
+    limit = MAX_UPLOAD_BYTES + MAX_BODY_BYTES if request.url.path in UPLOAD_PATHS \
+        else MAX_BODY_BYTES
+    if length.isdigit() and int(length) > limit:
+        response = JSONResponse({"detail": "The request is too large."}, status_code=413)
+    else:
+        response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
+@app.middleware("http")
+async def signed_in_user(request: Request, call_next):
+    """With sign-in on: who is signed in (for private snapshots), and a CSRF token on every
+    change a signed-in browser sends. Without a session, or with sign-in off, nothing changes."""
+    session = auth.session_for(request) if auth.auth_enabled() else None
+    if session and request.method not in SAFE_METHODS and request.url.path.startswith("/api/") \
+            and not auth.csrf_ok(request, session):
+        return JSONResponse({"detail": "Missing or wrong CSRF token. Reload the page and try "
+                                       "again."}, status_code=403)
+    marker = auth.current_user_id.set(session["user_id"] if session else None)
+    try:
+        return await call_next(request)
+    finally:
+        auth.current_user_id.reset(marker)
+
+
 @app.middleware("http")
 async def local_requests_only(request: Request, call_next):
     """This server holds the code of every analysed repository and has no login, so:
     - answer only to its own host names, which stops DNS rebinding (a web page whose domain
       is pointed at 127.0.0.1 reading the API);
-    - refuse changes sent from another site's page. Browsers send a cross-site form upload
-      without asking first, so CORS alone doesn't stop one.
+    - refuse changes sent from any other page, including other programs on localhost. Browsers
+      send a cross-site form upload without asking first, so CORS alone doesn't stop one;
+    - refuse API requests a browser marks as started by another page, so an <img> pointing at
+      /api/report can't make the server analyse a repository.
+    Tools that aren't browsers (curl, scripts) send neither header and are unaffected.
     """
-    hosts = allowed_hosts()
-    if _hostname(request.headers.get("host", "")) not in hosts:
+    host = request.headers.get("host", "")
+    if _hostname(host) not in allowed_hosts():
         return JSONResponse({"detail": "Unknown host name."}, status_code=421)
     origin = request.headers.get("origin")
+    dev = origin in DEV_ORIGINS
     if request.method not in SAFE_METHODS and origin is not None \
-            and _hostname(origin) not in hosts:
+            and not trusted_origin(origin, host):
+        return JSONResponse({"detail": "Requests from other sites are not accepted."},
+                            status_code=403)
+    site = request.headers.get("sec-fetch-site")
+    # GitHub's redirect back after sign-in and a link in an email arrive from another site;
+    # those two check their own state or single-use token.
+    arrival = request.method == "GET" and request.url.path in auth.CROSS_SITE_GET_PATHS
+    if request.url.path.startswith("/api/") and site is not None \
+            and site not in OWN_FETCH_SITES and not dev and not arrival:
         return JSONResponse({"detail": "Requests from other sites are not accepted."},
                             status_code=403)
     return await call_next(request)
+
+
+# Registered last, so it is the outermost layer and its headers reach every response, the
+# host and origin refusals above included.
+app.middleware("http")(security_headers)
+app.include_router(auth.router)
+app.include_router(auth.me_router)
 
 
 # --------------------------------------------------------------------------- jobs
@@ -110,7 +239,9 @@ STAGE_LABELS = {
     "insights": "Looking for problems",
     "done": "Ready",
     "error": "Failed",
+    "needs_scope": "Choose what to analyse",
 }
+FINISHED_STAGES = {"done", "error", "needs_scope"}
 
 
 @dataclass
@@ -124,6 +255,9 @@ class Job:
     message: str = ""
     snapshot_id: str | None = None
     error: str | None = None
+    # What the preflight found (sizes, skipped files by reason, folders); for needs_scope, the
+    # folders to pick from.
+    plan: dict | None = None
     started: float = field(default_factory=time.time)
     finished: float | None = None
 
@@ -142,8 +276,8 @@ def _update(job: Job, **changes) -> None:
 
 def _run(job: Job, ingest) -> None:
     try:
-        _update(job, stage="fetch", message="Downloading and validating every file")
-        result = ingest()
+        _update(job, stage="fetch", message="Listing the repository and choosing what to read")
+        result = ingest(lambda plan: _update(job, plan=plan, message="Fetching the source files"))
         _update(job, snapshot_id=result["snapshot_id"])
         unchanged = result.get("already_downloaded") and not result.get("reanalyze")
         if unchanged and load_report(result["snapshot_id"]) is not None:
@@ -157,6 +291,9 @@ def _run(job: Job, ingest) -> None:
         run_full_analysis(result["snapshot_id"], progress)
         _update(job, stage="done", message="Analysis complete", finished=time.time())
         _pregenerate_explanations(result["snapshot_id"])
+    except NeedsScope as exc:
+        _update(job, stage="needs_scope", plan=exc.plan.to_dict(), message=str(exc),
+                finished=time.time())
     except (IngestionError, AnalysisError, ReportError) as exc:
         _update(job, stage="error", error=str(exc), finished=time.time())
     except Exception as exc:  # pragma: no cover - surfaced to the UI instead of a dead job
@@ -169,13 +306,34 @@ def _pregenerate_explanations(snapshot_id: str) -> None:
     clicks are instant. Without one, do nothing."""
     provider = explain.current_provider()
     if provider is not None:
-        threading.Thread(target=explain.pregenerate, args=(snapshot_id, provider),
+        threading.Thread(target=explain.pregenerate_all, args=(snapshot_id, provider),
                          daemon=True).start()
 
 
-def _start(source: str, ingest) -> Job:
-    job = Job(id=uuid.uuid4().hex[:12], source=source)
+MAX_RUNNING_JOBS = 4  # analyses at once; each holds a thread, and an upload up to 100 MB
+FINISHED_JOB_TTL = 3600  # seconds a finished job's status stays available
+
+
+def _running_jobs() -> int:
     with _lock:
+        return sum(1 for j in _jobs.values() if j.stage not in FINISHED_STAGES)
+
+
+def _check_capacity() -> None:
+    if _running_jobs() >= MAX_RUNNING_JOBS:
+        raise HTTPException(429, f"{MAX_RUNNING_JOBS} analyses are already running. Try again "
+                                 "when one finishes.")
+
+
+def _start(source: str, ingest, snapshot_id: str | None = None) -> Job:
+    _check_capacity()
+    # snapshot_id is known up front for re-runs, so a duplicate request can find this job.
+    job = Job(id=uuid.uuid4().hex[:12], source=source, snapshot_id=snapshot_id)
+    now = time.time()
+    with _lock:
+        for old in [k for k, j in _jobs.items()
+                    if j.finished is not None and now - j.finished > FINISHED_JOB_TTL]:
+            del _jobs[old]  # finished long ago: nobody polls it any more
         _jobs[job.id] = job
     threading.Thread(target=_run, args=(job, ingest), daemon=True).start()
     return job
@@ -184,16 +342,25 @@ def _start(source: str, ingest) -> Job:
 class AnalyzeRequest(BaseModel):
     url: str | None = None
     snapshot_id: str | None = None
+    # A folder of the repository to analyse, or "*": over the limits, take the most important
+    # files. Sent after a job ended with "needs_scope".
+    scope: str | None = None
+
+
+PRIVATE_SIGN_IN = ("This repository is private. Sign in with GitHub and tick “Include private "
+                   "repositories” to analyse it.")
+PRIVATE_RECONNECT = ("This repository is private. Sign out, then sign in with GitHub again with "
+                     "“Include private repositories” ticked.")
 
 
 @app.post("/api/analyze")
-def analyze(request: AnalyzeRequest) -> dict:
+def analyze(request: AnalyzeRequest, http: Request) -> dict:
     if request.snapshot_id:
-        if get_snapshot(request.snapshot_id) is None:
-            raise HTTPException(404, UNKNOWN_REPOSITORY)
+        _require_snapshot(request.snapshot_id)
         snapshot_id = request.snapshot_id
         # An explicit re-run: analyse again even though a report exists.
-        job = _start(snapshot_id, lambda: {"snapshot_id": snapshot_id, "reanalyze": True})
+        job = _start(snapshot_id,
+                     lambda _plan: {"snapshot_id": snapshot_id, "reanalyze": True})
     elif request.url and request.url.strip():
         url = request.url.strip()
         if not url.startswith("http"):
@@ -203,20 +370,123 @@ def analyze(request: AnalyzeRequest) -> dict:
             url = f"https://github.com/{owner}/{name}"  # what the progress box names
         except IngestionError:
             pass  # the job reports the error, so the page shows one message either way
-        job = _start(url, lambda: ingest_github_repository(url))
+        scope = request.scope
+        # Signed in with GitHub: the user's token (their rate limit, their private repositories).
+        session = auth.session_for(http)
+        user_id = session["user_id"] if session else None
+        token = auth.github_token_for(user_id) if session and session["github"] else None
+        private_advice = None
+        if auth.auth_enabled():
+            private_advice = PRIVATE_RECONNECT if token else PRIVATE_SIGN_IN
+
+        def ingest(on_plan):
+            try:
+                return ingest_github_repository(url, scope=scope, on_plan=on_plan,
+                                                token=token, user_id=user_id)
+            except PrivateRepository as exc:
+                raise IngestionError(private_advice or str(exc)) from exc
+
+        job = _start(url, ingest)
     else:
         raise HTTPException(422, "Give a GitHub URL (or owner/repo) to analyze.")
     return asdict(job)
 
 
+def _upload_dir() -> Path:
+    folder = config.TEMP_DIR / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _too_large() -> HTTPException:
+    limit = MAX_UPLOAD_BYTES // (1024 * 1024)
+    return HTTPException(413, f"The upload is larger than {limit:,} MB.")
+
+
 @app.post("/api/analyze/upload")
 async def analyze_upload(file: Annotated[UploadFile, File()]) -> dict:
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "The ZIP is larger than 100 MB.")
+    """A ZIP, streamed to a temp file (never held in memory); only eligible entries are
+    extracted."""
+    _check_capacity()  # before reading the upload
     name = PurePosixPath(file.filename or "upload.zip").stem or "upload"
-    job = _start(file.filename or "upload.zip", lambda: ingest_zip_bytes(data, name))
+    handle, temp_name = tempfile.mkstemp(suffix=".zip", dir=_upload_dir())
+    received = 0
+    try:
+        with os.fdopen(handle, "wb") as out:
+            while chunk := await file.read(UPLOAD_CHUNK_BYTES):
+                received += len(chunk)
+                if received > MAX_UPLOAD_BYTES:
+                    raise _too_large()
+                out.write(chunk)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+    def ingest(_plan):
+        try:
+            return ingest_zip_path(Path(temp_name), name)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+
+    job = _start(file.filename or "upload.zip", ingest)
     return asdict(job)
+
+
+@app.post(FOLDER_UPLOAD_PATH)
+async def analyze_folder(request: Request) -> dict:
+    """A folder from the browser: `path` fields (relative paths) each followed by its `file`.
+    The browser already left out what isn't analysed; the server checks every path and file
+    again with the same rules before writing anything."""
+    _check_capacity()
+    form = await request.form(max_files=config.HARD_MAX_SOURCE_FILES,
+                              max_fields=config.HARD_MAX_SOURCE_FILES + 10)
+    paths = [str(p) for p in form.getlist("path")]
+    uploads = [f for f in form.getlist("file") if hasattr(f, "file")]
+    if not uploads or len(paths) != len(uploads):
+        await form.close()
+        raise HTTPException(422, "Send each file with its relative path.")
+    total = sum(getattr(f, "size", 0) or 0 for f in uploads)
+    if total > MAX_UPLOAD_BYTES:
+        await form.close()
+        raise _too_large()
+    name = str(form.get("name") or "").strip()[:100]
+    # Copy the parts out of the request (Starlette closes them when the request ends).
+    workdir = Path(tempfile.mkdtemp(dir=_upload_dir()))
+    files = []
+    try:
+        for index, upload in enumerate(uploads):
+            target = workdir / str(index)
+            with target.open("wb") as out:
+                shutil.copyfileobj(upload.file, out, UPLOAD_CHUNK_BYTES)
+            files.append((paths[index], target))
+    except BaseException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    finally:
+        await form.close()
+
+    def ingest(_plan):
+        handles = [(path, target.open("rb")) for path, target in files]
+        try:
+            return ingest_folder(handles, name)
+        finally:
+            for _, handle in handles:
+                handle.close()
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    job = _start(name or "folder", ingest)
+    return asdict(job)
+
+
+@app.get("/api/config")
+def ingest_config() -> dict:
+    """The rules for what is analysed (so a folder upload is filtered in the browser the same
+    way) and the limits."""
+    return {
+        "rules": source_rules(),
+        "limits": {"source_files": config.MAX_SOURCE_FILES, "source_bytes": config.MAX_SOURCE_BYTES,
+                   "upload_bytes": MAX_UPLOAD_BYTES},
+    }
 
 
 @app.get("/api/jobs/{job_id}")
@@ -236,16 +506,27 @@ def health() -> dict:
     return {"status": "healthy", "version": app.version}
 
 
+def _utc_iso(value: str | None) -> str | None:
+    """SQLite's CURRENT_TIMESTAMP ("2026-11-26 11:47:42", UTC) as "2026-11-26T11:47:42Z"."""
+    return f"{value.replace(' ', 'T')}Z" if value else None
+
+
 @app.get("/api/repos")
 def repos() -> list[dict]:
     out = []
+    me = auth.current_user_id.get()
     for row in list_snapshots():
+        if row["owner_user_id"] and row["owner_user_id"] != me:
+            continue  # someone else's private repository
         report = load_report(row["snapshot_id"])
         entry = {
             "snapshot_id": row["snapshot_id"], "name": row["name"], "owner": row["owner"],
             "source": row["source_type"], "url": row["source_url"],
             "commit": row["commit_sha"], "created_at": row["created_at"],
             "files": row["total_files"], "analyzed": report is not None,
+            "scope": row["scope"],
+            # When the current report was built (UTC, ISO 8601), or null if it hasn't been.
+            "analyzed_at": _utc_iso(row["analyzed_at"]) if report is not None else None,
         }
         if report is not None:
             summary = report["summary"]
@@ -260,22 +541,69 @@ def repos() -> list[dict]:
 
 def _require_snapshot(snapshot_id: str):
     snapshot = get_snapshot(snapshot_id)
+    # A private repository's snapshot exists only for the user who analysed it.
+    if snapshot is not None and snapshot["owner_user_id"] \
+            and snapshot["owner_user_id"] != auth.current_user_id.get():
+        snapshot = None
     if snapshot is None:
         raise HTTPException(404, UNKNOWN_REPOSITORY)
     return snapshot
 
 
+class RemoveRequest(BaseModel):
+    snapshot: str
+
+
+@app.post("/api/repos/remove")
+def remove_repo(request: RemoveRequest) -> dict:
+    """Delete a repository's analysis from this computer: its rows (report, files, symbols,
+    explanations, questions, send log) and its extracted files. Nothing on GitHub changes. A
+    POST, so other sites can't send it."""
+    _require_snapshot(request.snapshot)
+    with _lock:
+        running = any(j.snapshot_id == request.snapshot and j.stage not in {"done", "error"}
+                      for j in _jobs.values())
+    if running:
+        raise HTTPException(409, "This repository is still being analysed. Remove it when "
+                                 "that finishes.")
+    delete_snapshot(request.snapshot)
+    return {"removed": request.snapshot}
+
+
+def _repo_label(snapshot_id: str) -> str:
+    """`pallets/click`, or a ZIP's name, for progress messages."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT r.owner, r.name FROM snapshots s JOIN repositories r "
+            "ON r.repository_id = s.repository_id WHERE s.snapshot_id = ?",
+            (snapshot_id,)).fetchone()
+    if row is None or not row["name"]:
+        return snapshot_id
+    return f"{row['owner']}/{row['name']}" if row["owner"] else row["name"]
+
+
 @app.get("/api/report")
-def report(snapshot: str = Query(...)) -> dict:
+def report(snapshot: str = Query(...), background: bool = False):
+    """The analysis report. One saved by an older version is rebuilt: with `background=1` that
+    happens in a job (202 with the job, so the page can show progress; a second request joins
+    the same job), otherwise right away."""
     _require_snapshot(snapshot)
     found = load_report(snapshot)
-    if found is None:
-        # Snapshots ingested before this version: analyze now (fast, local, no network).
-        try:
-            found = run_full_analysis(snapshot)
-        except (AnalysisError, ReportError) as exc:
-            raise HTTPException(409, str(exc)) from exc
-    return found
+    if found is not None:
+        return found
+    if background:
+        with _lock:
+            job = next((j for j in _jobs.values() if j.snapshot_id == snapshot
+                        and j.stage not in FINISHED_STAGES), None)
+        if job is None:
+            job = _start(_repo_label(snapshot),
+                         lambda _plan: {"snapshot_id": snapshot, "reanalyze": True},
+                         snapshot_id=snapshot)
+        return JSONResponse({"rebuilding": True, "job": asdict(job)}, status_code=202)
+    try:
+        return run_full_analysis(snapshot)
+    except (AnalysisError, ReportError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/file")
@@ -304,7 +632,7 @@ def file_detail(snapshot: str = Query(...), path: str = Query(...)) -> dict:
 
 
 @app.get("/api/search")
-def search(snapshot: str = Query(...), q: str = Query(..., min_length=1)) -> dict:
+def search(snapshot: str = Query(...), q: str = Query(..., min_length=1, max_length=200)) -> dict:
     _require_snapshot(snapshot)
     initialize_database()
     needle = q.strip()
@@ -312,8 +640,8 @@ def search(snapshot: str = Query(...), q: str = Query(..., min_length=1)) -> dic
     with get_connection() as connection:
         paths = [r["relative_path"] for r in connection.execute(
             "SELECT relative_path FROM files WHERE snapshot_id = ? AND status != 'skipped' "
-            "AND relative_path LIKE ? ORDER BY length(relative_path) LIMIT 12",
-            (snapshot, f"%{needle}%"))]
+            "AND relative_path LIKE ? ESCAPE '\\' ORDER BY length(relative_path) LIMIT 12",
+            (snapshot, f"%{like_literal(needle)}%"))]
         content = []
         if terms:
             match = " ".join(f'"{t}"*' for t in terms)
@@ -381,8 +709,7 @@ def ai_info() -> dict:
     if answer is None:
         return {"available": False, "reason": ai_status()[1] or "AI isn't available."}
     return {"available": True, "provider": answer.name, "model": answer.model,
-            "judge": {"kind": "llm", "provider": judge.name if judge else None,
-                      "model": judge.model if judge else None}}
+            "judge": judge_description(judge)}
 
 
 # --------------------------------------------------------------------------- explanations
@@ -392,19 +719,29 @@ def _no_ai() -> dict:
     return {"available": False, "reason": ai_status()[1]}
 
 
+def _file_facts(snapshot: str, path: str) -> dict | None:
+    try:
+        return explain.file_facts_for(snapshot, path)
+    except ExplainError:
+        return None
+
+
 @app.get("/api/explain")
 def explanation(snapshot: str = Query(...), path: str = Query(...)) -> dict:
-    """The cached AI explanation of a file, if there is one. Never calls the model: writing
-    one costs money, so it takes a POST, which other sites can't send."""
+    """The five questions about a file answered from the code (`facts`), plus the cached AI
+    explanation if there is one. Never calls the model: writing one costs money, so it takes a
+    POST, which other sites can't send."""
     _require_snapshot(snapshot)
+    facts = _file_facts(snapshot, path)
     provider = explain.current_provider()
     if provider is None:
-        return _no_ai()
+        return {**_no_ai(), "facts": facts}
     try:
         found = explain.cached_explanation(snapshot, path, provider.model)
     except ExplainError as exc:
-        return {"available": True, "status": "unavailable", "reason": str(exc)}
-    return {"available": True, "status": "ready" if found else "missing", "explanation": found}
+        return {"available": True, "status": "unavailable", "reason": str(exc), "facts": facts}
+    return {"available": True, "status": "ready" if found else "missing", "explanation": found,
+            "facts": facts}
 
 
 class ExplainRequest(BaseModel):
@@ -427,7 +764,45 @@ def write_explanation(request: ExplainRequest) -> dict:
         return {"available": True, "status": "unavailable", "reason": str(exc)}
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
-    return {"available": True, "status": "ready", "explanation": found}
+    return {"available": True, "status": "ready", "explanation": found,
+            "facts": _file_facts(request.snapshot, request.path)}
+
+
+@app.get("/api/explain/function")
+def function_explanation(snapshot: str = Query(...), symbol: str = Query(...)) -> dict:
+    """A function's card: the code facts, plus the cached AI answer if there is one. Never
+    calls the model (writing takes a POST). Without a key the card has the code rows only."""
+    _require_snapshot(snapshot)
+    provider = explain.current_provider()
+    try:
+        card = explain.function_card(snapshot, symbol, provider,
+                                     reason=ai_status()[1] if provider is None else "")
+    except ExplainError as exc:
+        return {"available": provider is not None, "status": "unavailable", "reason": str(exc)}
+    return {"available": provider is not None, "status": card["ai"]["status"], "card": card}
+
+
+class FunctionExplainRequest(BaseModel):
+    snapshot: str
+    symbol: str
+    refresh: bool = False
+
+
+@app.post("/api/explain/function")
+def write_function_explanation(request: FunctionExplainRequest) -> dict:
+    """Write a function's AI answer now (or return the cached one), or rewrite it."""
+    _require_snapshot(request.snapshot)
+    provider = explain.current_provider()
+    if provider is None:
+        return function_explanation(request.snapshot, request.symbol)
+    try:
+        card = explain.explain_function(request.snapshot, request.symbol, provider,
+                                        refresh=request.refresh)
+    except ExplainError as exc:
+        return {"available": True, "status": "unavailable", "reason": str(exc)}
+    except ProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"available": True, "status": card["ai"]["status"], "card": card}
 
 
 # --------------------------------------------------------------------------- web app

@@ -1,0 +1,349 @@
+{
+ "repository": "pallets/itsdangerous",
+ "snapshot_id": "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd",
+ "areas": [
+  "itsdangerous",
+  "docs",
+  "tests"
+ ],
+ "nodes": [
+  {
+   "id": "docs/conf.py",
+   "name": "conf.py",
+   "area": "docs",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/__init__.py",
+   "name": "itsdangerous/__init__.py",
+   "area": "itsdangerous",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/_json.py",
+   "name": "_json.py",
+   "area": "itsdangerous",
+   "fan_in": 1,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/encoding.py",
+   "name": "encoding.py",
+   "area": "itsdangerous",
+   "fan_in": 5,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/exc.py",
+   "name": "exc.py",
+   "area": "itsdangerous",
+   "fan_in": 6,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/serializer.py",
+   "name": "serializer.py",
+   "area": "itsdangerous",
+   "fan_in": 3,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/signer.py",
+   "name": "signer.py",
+   "area": "itsdangerous",
+   "fan_in": 3,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/timed.py",
+   "name": "timed.py",
+   "area": "itsdangerous",
+   "fan_in": 2,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "src/itsdangerous/url_safe.py",
+   "name": "url_safe.py",
+   "area": "itsdangerous",
+   "fan_in": 1,
+   "is_entry": false,
+   "is_test": false
+  },
+  {
+   "id": "tests/test_itsdangerous/__init__.py",
+   "name": "test_itsdangerous/__init__.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  },
+  {
+   "id": "tests/test_itsdangerous/test_encoding.py",
+   "name": "test_encoding.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  },
+  {
+   "id": "tests/test_itsdangerous/test_serializer.py",
+   "name": "test_serializer.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  },
+  {
+   "id": "tests/test_itsdangerous/test_signer.py",
+   "name": "test_signer.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  },
+  {
+   "id": "tests/test_itsdangerous/test_timed.py",
+   "name": "test_timed.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  },
+  {
+   "id": "tests/test_itsdangerous/test_url_safe.py",
+   "name": "test_url_safe.py",
+   "area": "tests",
+   "fan_in": 0,
+   "is_entry": false,
+   "is_test": true
+  }
+ ],
+ "edges": [
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/serializer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/timed.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/__init__.py",
+   "target": "src/itsdangerous/url_safe.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/encoding.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/serializer.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/serializer.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/serializer.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/signer.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/signer.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/timed.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/timed.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/timed.py",
+   "target": "src/itsdangerous/serializer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/timed.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/url_safe.py",
+   "target": "src/itsdangerous/_json.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/url_safe.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/url_safe.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/url_safe.py",
+   "target": "src/itsdangerous/serializer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "src/itsdangerous/url_safe.py",
+   "target": "src/itsdangerous/timed.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_encoding.py",
+   "target": "src/itsdangerous/encoding.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_encoding.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_serializer.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_serializer.py",
+   "target": "src/itsdangerous/serializer.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_serializer.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_signer.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_signer.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_timed.py",
+   "target": "src/itsdangerous/exc.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_timed.py",
+   "target": "src/itsdangerous/signer.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_timed.py",
+   "target": "src/itsdangerous/timed.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_timed.py",
+   "target": "tests/test_itsdangerous/test_serializer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_timed.py",
+   "target": "tests/test_itsdangerous/test_signer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_url_safe.py",
+   "target": "src/itsdangerous/url_safe.py",
+   "tier": "confirmed",
+   "kind": "tests"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_url_safe.py",
+   "target": "tests/test_itsdangerous/test_serializer.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  },
+  {
+   "source": "tests/test_itsdangerous/test_url_safe.py",
+   "target": "tests/test_itsdangerous/test_timed.py",
+   "tier": "confirmed",
+   "kind": "imports"
+  }
+ ]
+}

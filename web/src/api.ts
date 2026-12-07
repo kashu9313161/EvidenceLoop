@@ -38,6 +38,12 @@ export interface FunctionMetric {
   complexity: number
   lines: number
   nesting: number
+  /** Symbol id (`path::qualified_name`), for its explanation card. */
+  id: string | null
+  public: boolean
+  /** Distinct functions (or module top levels) that call it / that it calls. */
+  callers: number
+  callees: number
 }
 
 export interface FileInfo {
@@ -169,7 +175,10 @@ export interface Report {
       functions: number
       classes: number
       connections: number
+      /** Third-party packages the project's own code imports at runtime. */
       packages: number
+      /** Used only by tests, docs, examples or type hints. */
+      dev_packages: number
       insights: number
       by_severity: Partial<Record<Severity, number>>
     }
@@ -184,6 +193,11 @@ export interface Report {
     skipped_by_reason: { reason: string; files: number }[]
     skipped_files: { path: string; reason: string }[]
     failed_files: { path: string; reason: string }[]
+    /** How much of the source was analysed (a folder, or the most important files of a big
+     * repository); absent in reports older than 2.6. */
+    scope?: CoverageScope
+    /** Text that isn't analysed code (READMEs, docs, config); absent in older reports. */
+    indexed_files?: string[]
     imports: {
       internal_resolved: number
       internal_unresolved: number
@@ -202,6 +216,8 @@ export interface Report {
     area_edges: { source: string; target: string; edges: number }[]
   }
   insights: Issue[]
+  /** Function-level calls (Python): resolved through imports, or guessed from a unique name. */
+  calls: { resolved: number; confirmed: number; inferred: number; unresolved: number; dynamic: number }
   dependencies: {
     external: { package: string; kind: string; files: number; display: string }[]
     manifests: {
@@ -221,13 +237,79 @@ export interface RepoSummary {
   url: string | null
   commit: string | null
   created_at: string
+  /** When the current report was built (UTC, ISO 8601); null until it is. */
+  analyzed_at?: string | null
   files: number
   analyzed: boolean
+  /** A folder of a big repository, '*' for its most important files, or null for all of it. */
+  scope?: string | null
   headline?: string
   kind?: string
   languages?: { name: string; files: number; loc: number }[]
   totals?: Report['summary']['totals']
   stack?: string[]
+}
+
+export interface CoverageScope {
+  kind: 'folder' | 'priority' | null
+  folder: string | null
+  source_files: number
+  analysed_source_files: number
+  left_out_folders: { folder: string; files: number }[]
+  sentence: string
+}
+
+/** What the preflight found before anything was downloaded. */
+export interface IngestPlan {
+  status: 'ok' | 'needs_scope'
+  scope: string | null
+  summary: string
+  repo_bytes: number
+  total_files: number
+  source_files: number
+  source_bytes: number
+  selected_files: number
+  selected_bytes: number
+  skipped_by_reason: { reason: string; files: number; bytes: number }[]
+  /** One level below the scope; `top_level_files` marks the files directly in it. */
+  folders: { folder: string; files: number; bytes: number; top_level_files: boolean }[]
+  limits: { files: number; bytes: number }
+}
+
+export interface SourceRules {
+  supported_extensions: string[]
+  ignored_directories: Record<string, string[]>
+  vendor_directory: string
+  vendor_extensions: string[]
+  skipped_extensions: Record<string, string[]>
+  ignored_file_names: string[]
+  svg_skip_bytes: number
+  max_file_bytes: number
+}
+
+export interface IngestConfig {
+  rules: SourceRules
+  limits: { source_files: number; source_bytes: number; upload_bytes: number }
+}
+
+export interface MeUser {
+  id: string
+  email: string | null
+  name: string | null
+  avatar_url: string | null
+  github_login: string | null
+  /** Signed in with GitHub with "include private repositories". */
+  private_repos: boolean
+  settings: { theme?: 'dark' | 'light' }
+}
+
+/** Who is signed in. With sign-in off (the default for local use) `auth_enabled` is false and
+ * no sign-in UI shows. A GitHub token is never part of this. */
+export interface Me {
+  auth_enabled: boolean
+  github_enabled: boolean
+  user: MeUser | null
+  csrf: string | null
 }
 
 export interface Job {
@@ -240,6 +322,7 @@ export interface Job {
   message: string
   snapshot_id: string | null
   error: string | null
+  plan?: IngestPlan | null
 }
 
 export interface FileDetail {
@@ -251,21 +334,46 @@ export interface FileDetail {
   symbols: { kind: string; name: string; start: number; end: number }[]
 }
 
+/** Where an answer came from: worked out from the code, the code's docstring, written by AI,
+ * or written by AI and checked against the code. */
+export type RowSource = 'code' | 'docstring' | 'ai' | 'ai-checked'
+
+export interface Row {
+  text: string
+  source: RowSource
+}
+
 export interface KeyPart {
   symbol: string
   kind: string
   start: number
   end: number
   does: string
+  source: RowSource
 }
 
+/** An AI explanation of a file: the five questions. */
 export interface Explanation {
+  /** Same as purpose (kept for one-line glances). */
   summary: string
-  key_parts: KeyPart[]
+  purpose: string
+  inputs: string
+  steps: KeyPart[]
+  outputs: string
+  why: string
   dropped: number
   model: string
   sent: string
   created_at: string
+}
+
+/** The five questions about a file answered from the code alone. */
+export interface FileFacts {
+  purpose: Row | null
+  inputs: Row
+  steps: KeyPart[]
+  outputs: Row & { names: { name: string; by: string[] }[] }
+  why: Row
 }
 
 export interface ExplainResponse {
@@ -273,6 +381,78 @@ export interface ExplainResponse {
   reason?: string
   status?: 'ready' | 'missing' | 'unavailable'
   explanation?: Explanation | null
+  facts?: FileFacts | null
+}
+
+export interface CardInput {
+  name: string
+  kind: 'positional_only' | 'positional' | 'keyword_only' | 'var_positional' | 'var_keyword'
+  type: string | null
+  default: string | null
+  meaning: string | null
+  source: RowSource
+}
+
+export interface CardStep {
+  text: string
+  start: number
+  end: number
+  source: RowSource
+}
+
+export interface CardCall {
+  id: string
+  name: string
+  path?: string
+  line: number
+  tier: 'confirmed' | 'inferred'
+}
+
+export type SideEffectKind = 'file' | 'network' | 'database' | 'env' | 'subprocess' | 'log'
+
+/** A function's card: the five questions plus side effects and an example. */
+export interface FunctionCard {
+  symbol: string
+  name: string
+  kind: 'function' | 'method'
+  path: string
+  start: number
+  end: number
+  complexity: number
+  trivial: boolean
+  purpose: Row | null
+  inputs: CardInput[]
+  steps: CardStep[]
+  output: { type: string | null; lines: number[]; text: string; meaning: string | null; source: RowSource }
+  why: Row & { callers: (CardCall & { path: string })[] }
+  callees: CardCall[]
+  raises: { name: string; line: number }[]
+  side_effects: { kind: SideEffectKind; call: string; line: number }[]
+  example: {
+    path: string
+    start: number
+    end: number
+    code: string
+    from_test: boolean
+    caller: string
+    source: RowSource
+  } | null
+  ai: {
+    /** off: no API key; trivial: short enough to read; missing: not written yet. */
+    status: 'off' | 'trivial' | 'ready' | 'missing'
+    reason: string | null
+    model?: string
+    sent?: string
+    dropped?: number
+    created_at?: string
+  }
+}
+
+export interface FunctionCardResponse {
+  available: boolean
+  status: 'off' | 'trivial' | 'ready' | 'missing' | 'unavailable'
+  reason?: string
+  card?: FunctionCard
 }
 
 export type ClaimStatus = 'verified' | 'insufficient' | 'rejected'
@@ -340,7 +520,7 @@ export type AiStatus =
       available: true
       provider: string
       model: string
-      judge: { kind: string; provider: string | null; model: string | null }
+      judge: { kind: 'llm' | 'jev'; provider: string | null; model: string | null; available?: boolean; reason?: string }
     }
 
 export interface SearchResult {
@@ -349,7 +529,19 @@ export interface SearchResult {
   content: { relative_path: string; snippet: string }[]
 }
 
+/** The signed-in session's CSRF token (from /api/me), sent with every change. */
+let csrfToken: string | null = null
+export function setCsrfToken(token: string | null) {
+  csrfToken = token
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (csrfToken && method !== 'GET' && method !== 'HEAD') {
+    const headers = new Headers(init?.headers)
+    headers.set('X-CSRF-Token', csrfToken)
+    init = { ...init, headers }
+  }
   const response = await fetch(url, init)
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
@@ -369,15 +561,19 @@ const q = encodeURIComponent
 export const api = {
   repos: () => request<RepoSummary[]>('/api/repos'),
   report: (snapshot: string) => request<Report>(`/api/report?snapshot=${q(snapshot)}`),
+  /** The report, or the job rebuilding it when it was saved by an older version. */
+  reportOrRebuild: (snapshot: string) =>
+    request<Report | { rebuilding: true; job: Job }>(`/api/report?snapshot=${q(snapshot)}&background=1`),
   file: (snapshot: string, path: string) =>
     request<FileDetail>(`/api/file?snapshot=${q(snapshot)}&path=${q(path)}`),
   search: (snapshot: string, text: string) =>
     request<SearchResult>(`/api/search?snapshot=${q(snapshot)}&q=${q(text)}`),
-  analyzeUrl: (url: string) =>
+  /** `scope`: a folder of a big repository, or '*' for its most important files. */
+  analyzeUrl: (url: string, scope?: string) =>
     request<Job>('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(scope ? { url, scope } : { url }),
     }),
   reanalyze: (snapshot_id: string) =>
     request<Job>('/api/analyze', {
@@ -390,6 +586,31 @@ export const api = {
     body.append('file', file)
     return request<Job>('/api/analyze/upload', { method: 'POST', body })
   },
+  /** A folder chosen in the browser: only the files that will be analysed, with their paths. */
+  uploadFolder: (files: { path: string; file: File }[], name: string) => {
+    const body = new FormData()
+    body.append('name', name)
+    for (const { path, file } of files) {
+      body.append('path', path)
+      body.append('file', file, 'blob')
+    }
+    return request<Job>('/api/analyze/folder', { method: 'POST', body })
+  },
+  config: () => request<IngestConfig>('/api/config'),
+  me: () => request<Me>('/api/me'),
+  magicLink: (email: string, next: string) =>
+    request<{ sent: boolean; email: string }>('/api/auth/magic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, next }),
+    }),
+  signOut: () => request<{ signed_out: boolean }>('/api/auth/signout', { method: 'POST' }),
+  saveSettings: (settings: { theme: 'dark' | 'light' }) =>
+    request<{ settings: MeUser['settings'] }>('/api/me/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }),
   job: (id: string) => request<Job>(`/api/jobs/${q(id)}`),
   /** Ask a question: lookups use no AI; open questions are answered with checked claims. */
   ask: (snapshot: string, question: string) =>
@@ -401,6 +622,13 @@ export const api = {
   /** A lookup answered from the index as you type (no AI, nothing stored). */
   lookup: (snapshot: string, text: string) =>
     request<AskResult | { kind: 'analytical' }>(`/api/lookup?snapshot=${q(snapshot)}&q=${q(text)}`),
+  /** Delete a repository's analysis from this computer (GitHub is untouched). */
+  removeRepo: (snapshot: string) =>
+    request<{ removed: string }>('/api/repos/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshot }),
+    }),
   /** Recent questions and answers for this repository, newest first. */
   asks: (snapshot: string) => request<AskResult[]>(`/api/asks?snapshot=${q(snapshot)}`),
   /** Which models answer and judge. */
@@ -414,6 +642,16 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ snapshot, path, refresh }),
+    }),
+  /** A function's card from the code, plus any cached AI answer; never calls the model. */
+  functionCard: (snapshot: string, symbol: string) =>
+    request<FunctionCardResponse>(`/api/explain/function?snapshot=${q(snapshot)}&symbol=${q(symbol)}`),
+  /** Write the function's AI answer now (or rewrite it with refresh). */
+  explainFunction: (snapshot: string, symbol: string, refresh = false) =>
+    request<FunctionCardResponse>('/api/explain/function', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshot, symbol, refresh }),
     }),
 }
 

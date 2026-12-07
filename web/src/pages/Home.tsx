@@ -1,43 +1,73 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, type Job, type RepoSummary, workspacePath } from '../api'
-import { Logo, ThemeToggle } from '../components/bits'
+import { api, type IngestPlan, type Job, type SourceRules, workspacePath } from '../api'
+import fileCardDark from '../assets/file-card-dark.webp'
+import fileCardLight from '../assets/file-card-light.webp'
+import issuesDark from '../assets/issues-dark.webp'
+import issuesLight from '../assets/issues-light.webp'
+import mapDark from '../assets/map-dark.webp'
+import mapLight from '../assets/map-light.webp'
+import overviewDark from '../assets/overview-dark.webp'
+import overviewLight from '../assets/overview-light.webp'
+import { Logo } from '../components/bits'
+import { HeroMap } from '../components/HeroMap'
+import { NavBar } from '../components/NavBar'
+import { Progress } from '../components/Progress'
+import { RecentRow } from '../components/RepoRows'
+import { ScopePicker } from '../components/ScopePicker'
 import { jobOutcome } from '../jobOutcome'
-import { plural } from '../util'
+import { DOCS_URL, REPO_URL, SAMPLE_REPOSITORY, scrollToSection } from '../site'
+import { useMe } from '../me'
+import { sortRepos } from '../repoList'
+import { useRepos } from '../repos'
+import { pickFolder } from '../sourceRules'
+import { plural, useTheme } from '../util'
+
+// React's input props don't include the (non-standard, widely supported) folder picker flag.
+const FOLDER_PICKER = { webkitdirectory: '', directory: '' } as Record<string, string>
 
 const STEPS = [
-  { stage: 'fetch', label: 'Fetch the repository and check every file' },
-  { stage: 'parse', label: 'Read and parse the code' },
-  { stage: 'graph', label: 'Map how the files connect' },
-  { stage: 'insights', label: 'Look for problems' },
+  {
+    title: 'Paste a repository or drop a folder',
+    text: 'A public GitHub address, a ZIP, or a folder from your computer. Only source files are '
+      + 'read; datasets, models and installed dependencies are left where they are.',
+  },
+  {
+    title: 'It reads every file and maps how they connect',
+    text: 'Python and JavaScript files are parsed, every import is traced to the file it names, '
+      + 'and the result is a map of what depends on what.',
+  },
+  {
+    title: 'Explore what it found',
+    text: 'The map, the issues with the exact lines that prove them, and plain-language '
+      + 'explanations of each file and function.',
+  },
 ]
-const ORDER: Record<string, number> = { queued: -1, fetch: 0, parse: 1, measure: 1, graph: 2, insights: 3, done: 4 }
 
-function Progress({ job }: { job: Job }) {
-  const current = ORDER[job.stage] ?? 0
-  return (
-    <div className="progress" aria-live="polite">
-      <h2>Analysing {job.source.replace(/^https:\/\/github\.com\//, '')}</h2>
-      <span className="faint" style={{ fontSize: 14 }}>
-        Nothing from the repository is run. It's read and parsed only.
-      </span>
-      <ol>
-        {STEPS.map((step, index) => {
-          const state = index < current ? 'done' : index === current ? 'active' : ''
-          const counting = index === current && job.total > 0
-          return (
-            <li key={step.stage} className={state}>
-              <span className="dot" aria-hidden="true">{index < current ? '✓' : index + 1}</span>
-              <span>{step.label}</span>
-              <span className="count">{counting ? `${job.done} of ${job.total}` : ''}</span>
-            </li>
-          )
-        })}
-      </ol>
-      {job.message && current < 4 && <div className="detail">{job.message}</div>}
-    </div>
-  )
-}
+// Screenshots of pallets/click, taken at 2x in each theme.
+const TOUR = [
+  { key: 'overview', title: 'Overview', dark: overviewDark, light: overviewLight,
+    text: 'What the project is, where it starts, how it is organised and what to fix first, '
+      + 'in plain sentences.' },
+  { key: 'card', title: 'File card', dark: fileCardDark, light: fileCardLight,
+    text: 'Five questions for every file: what it is for, what goes in, what happens, what comes '
+      + 'out, and why.' },
+  { key: 'map', title: 'Map', dark: mapDark, light: mapLight,
+    text: 'Every file and how they connect. Hover a file to trace its links; bigger dots are '
+      + 'depended on more.' },
+  { key: 'issues', title: 'Issues', dark: issuesDark, light: issuesLight,
+    text: 'Problems ranked by how far they spread, each with the exact lines as proof.' },
+]
+
+const PROMISES = [
+  { title: 'Free and open source', text: 'The code is on GitHub. Run it, read it, change it.' },
+  { title: 'Never run, never installed', text: "A repository's code is parsed, not executed, and "
+    + 'its dependencies are never installed.' },
+  { title: 'Nothing leaves your machine', text: 'Repositories and results stay in a folder on '
+    + 'your computer, unless you turn on AI explanations.' },
+  { title: 'AI is optional', text: 'Explanations from Gemini or Claude use your own API key. '
+    + 'Without one, every answer comes from the code.' },
+]
 
 export function Home() {
   const navigate = useNavigate()
@@ -45,11 +75,19 @@ export function Home() {
   const [job, setJob] = useState<Job | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [repos, setRepos] = useState<RepoSummary[] | null>(null)
+  const repos = useRepos()
+  const [theme] = useTheme()
+  const me = useMe()
+  const urlInput = useRef<HTMLInputElement | null>(null)
+  // A repository with more source than one analysis takes: pick a folder or "most important".
+  const [choice, setChoice] = useState<{ plan: IngestPlan; source: string } | null>(null)
   const fileInput = useRef<HTMLInputElement | null>(null)
+  const folderInput = useRef<HTMLInputElement | null>(null)
+  const rules = useRef<SourceRules | null>(null)
 
+  // Arriving from another page's "How it works" or "Example" link (/#how): go to that section.
   useEffect(() => {
-    api.repos().then(setRepos).catch(() => setRepos([]))
+    if (window.location.hash) window.setTimeout(() => scrollToSection(window.location.hash), 80)
   }, [])
 
   // Acts on every job the page receives: the first response may already be finished.
@@ -57,6 +95,9 @@ export function Home() {
     const outcome = jobOutcome(next)
     if (outcome.kind === 'open') {
       navigate(workspacePath(outcome.snapshotId))
+    } else if (outcome.kind === 'scope') {
+      setChoice({ plan: outcome.plan, source: outcome.source })
+      setJob(null)
     } else if (outcome.kind === 'failed') {
       setError(outcome.message)
       setJob(null)
@@ -80,6 +121,7 @@ export function Home() {
 
   const start = async (run: () => Promise<Job>) => {
     setError(null)
+    setChoice(null)
     try {
       receive(await run())
     } catch (e) {
@@ -106,14 +148,43 @@ export function Home() {
     start(() => api.upload(file))
   }
 
-  return (
-    <div className="home">
-      <header className="home-bar">
-        <Link to="/" className="wordmark"><Logo /> EvidenceLoop</Link>
-        <ThemeToggle />
-      </header>
+  const takeFolder = async (list: FileList | null) => {
+    if (!list || list.length === 0) return
+    try {
+      rules.current ??= (await api.config()).rules
+    } catch (e) {
+      setError((e as Error).message)
+      return
+    }
+    const picked = pickFolder([...list], rules.current)
+    if (folderInput.current) folderInput.current.value = ''  // the same folder can be picked again
+    if (picked.keep.length === 0) {
+      setError(`${picked.name || 'That folder'} has no source code EvidenceLoop can read ` +
+        `(${plural(picked.skipped, 'file')} skipped: ${picked.reasons.map((r) => r.reason.toLowerCase()).join(', ')}).`)
+      return
+    }
+    start(() => api.uploadFolder(picked.keep, picked.name))
+  }
 
+  // The map preview: open the sample's workspace if it's analysed, else put it in the box.
+  const pickSample = () => {
+    const done = repos?.find((r) => r.analyzed && !r.scope &&
+      r.snapshot_id.startsWith(`github:${SAMPLE_REPOSITORY}@`))
+    if (done) {
+      navigate(workspacePath(done.snapshot_id))
+      return
+    }
+    setUrl(`github.com/${SAMPLE_REPOSITORY}`)
+    urlInput.current?.focus()
+  }
+
+  return (
+    // Its own box: #root is one viewport tall, which would stop the sticky bar after a screen.
+    <div className="landing">
+    <NavBar />
+    <main className="home">
       <section className="hero">
+        <div className="hero-text">
         <h1>Understand a codebase before you change it.</h1>
         <p>
           Give it a GitHub repository. EvidenceLoop reads every file, maps how they connect, and
@@ -122,6 +193,10 @@ export function Home() {
 
         {job ? (
           <Progress job={job} />
+        ) : choice ? (
+          <ScopePicker plan={choice.plan} source={choice.source}
+            onPick={(scope) => start(() => api.analyzeUrl(choice.source, scope))}
+            onCancel={() => setChoice(null)} />
         ) : (
           <form
             className={`analyze ${dragging ? 'dragging' : ''}`}
@@ -132,6 +207,7 @@ export function Home() {
           >
             <div className="analyze-row">
               <input
+                ref={urlInput}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="github.com/owner/repository"
@@ -145,15 +221,26 @@ export function Home() {
               <span>
                 {dragging ? 'Drop the ZIP to analyse it' : 'Or drop a ZIP of any project here, or '}
                 {!dragging && (
-                  <button type="button" className="link-btn" onClick={() => fileInput.current?.click()}>
-                    choose a file
-                  </button>
+                  <>
+                    <button type="button" className="link-btn" onClick={() => fileInput.current?.click()}>
+                      choose a file
+                    </button>
+                    {', or '}
+                    <button type="button" className="link-btn" onClick={() => folderInput.current?.click()}>
+                      upload a folder
+                    </button>
+                  </>
                 )}
               </span>
               <span className="examples">
                 Try
                 {['pallets/itsdangerous', 'pallets/click'].map((example) => (
-                  <button type="button" key={example} onClick={() => setUrl(`github.com/${example}`)}>
+                  <button type="button" key={example} title={`Analyse ${example} now`}
+                    onClick={() => {
+                      const value = `github.com/${example}`
+                      setUrl(value)
+                      start(() => api.analyzeUrl(value))  // an example should just run
+                    }}>
                     {example}
                   </button>
                 ))}
@@ -161,38 +248,91 @@ export function Home() {
             </div>
             <input ref={fileInput} type="file" accept=".zip" hidden
               onChange={(e) => takeFile(e.target.files?.[0])} />
+            {/* Only source files are sent: datasets, models, venv and node_modules stay here. */}
+            <input ref={folderInput} type="file" hidden multiple {...FOLDER_PICKER}
+              aria-label="Upload a folder" onChange={(e) => takeFolder(e.target.files)} />
           </form>
         )}
         {error && <p className="form-error" role="alert">{error}</p>}
+        {me?.auth_enabled && !me.user && (
+          <p className="hero-note">
+            No account needed. <Link to="/signin">Sign in</Link> only to analyse private repositories.
+          </p>
+        )}
+        </div>
+        <HeroMap onPick={pickSample} />
       </section>
 
       {repos && repos.length > 0 && (
-        <section className="repos" aria-label="Analysed repositories">
-          <h2>Your repositories</h2>
-          {repos.map((repo) => (
-            <Link key={repo.snapshot_id} to={workspacePath(repo.snapshot_id)} className="repo-row">
-              <span className="name">
-                {repo.owner && <span className="owner">{repo.owner} / </span>}
-                {repo.name}
-              </span>
-              <span className="headline">
-                {repo.headline ?? 'Not analysed yet. Open it to run the analysis.'}
-              </span>
-              <span className="side">
-                {repo.totals ? (
-                  <>
-                    <span>{plural(repo.totals.insights, 'issue')}</span>
-                    <span>{plural(repo.totals.source_files, 'source file')}</span>
-                  </>
-                ) : (
-                  <span>{plural(repo.files, 'file')}</span>
-                )}
-                {repo.commit && <span>commit {repo.commit.slice(0, 7)}</span>}
-              </span>
-            </Link>
-          ))}
+        <section className="repos recent" aria-labelledby="recent-title">
+          <h2 id="recent-title">Recent</h2>
+          <div className="recent-list">
+            {sortRepos(repos, 'recent').slice(0, 3).map((repo) => (
+              <RecentRow key={repo.snapshot_id} repo={repo} />
+            ))}
+          </div>
+          <Link to="/repos" className="recent-all">
+            All {plural(repos.length, 'repository', 'repositories')} →
+          </Link>
         </section>
       )}
+
+      <section id="how" className="how" tabIndex={-1} aria-labelledby="how-title">
+        <h2 id="how-title" className="section-title">How it works</h2>
+        <ol className="steps">
+          {STEPS.map((step, index) => (
+            <li key={step.title}>
+              <span className="step-n" aria-hidden="true">{index + 1}</span>
+              <h3>{step.title}</h3>
+              <p>{step.text}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section id="example" className="tour" tabIndex={-1} aria-labelledby="tour-title">
+        <div className="tour-head">
+          <h2 id="tour-title" className="section-title">What you get</h2>
+          <p>Screenshots of pallets/click as EvidenceLoop shows it.</p>
+        </div>
+        <div className="tour-grid">
+          {TOUR.map((tile) => (
+            <figure key={tile.key} className={`tour-tile tour-${tile.key}`}>
+              <div className="tour-shot">
+                <img src={theme === 'dark' ? tile.dark : tile.light} loading="lazy" decoding="async"
+                  alt={`EvidenceLoop's ${tile.title} for pallets/click`} />
+              </div>
+              <figcaption><b>{tile.title}.</b> {tile.text}</figcaption>
+            </figure>
+          ))}
+        </div>
+      </section>
+
+      <section className="open-local" aria-labelledby="open-title">
+        <h2 id="open-title" className="section-title">Open and local</h2>
+        <dl>
+          {PROMISES.map((item) => (
+            <div key={item.title}>
+              <dt>{item.title}</dt>
+              <dd>{item.text}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </main>
+    <footer className="site-foot">
+      <div className="site-foot-inner">
+        <div>
+          <Link to="/" className="wordmark"><Logo /> EvidenceLoop</Link>
+          <p>Reads a codebase and shows how it fits together, with evidence for every claim.</p>
+        </div>
+        <ul>
+          <li><a href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a></li>
+          <li><a href={DOCS_URL} target="_blank" rel="noreferrer">Docs</a></li>
+          <li className="faint">Built by Keshav · DIMENSIONERS</li>
+        </ul>
+      </div>
+    </footer>
     </div>
   )
 }
