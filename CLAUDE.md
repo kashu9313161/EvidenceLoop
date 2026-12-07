@@ -67,6 +67,8 @@ python -m cli.main report "<snapshot_id>"                 # headline, areas, iss
 python -m cli.main coverage "<snapshot_id>"
 
 python -m evaluation.benchmark.verify                     # check the benchmark questions against the snapshots
+python -m evaluation.benchmark.review                     # review questions one screen at a time (terminal only)
+python -m evaluation.gate_a.review                        # label Gate A cases one screen at a time (terminal only)
 python -m evaluation.benchmark.run --estimate             # benchmark cost estimate; sends nothing
 
 uvicorn api.main:app --reload --port 8000                 # API with reload

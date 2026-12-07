@@ -50,6 +50,9 @@ logged in `provider_sends`.
   reports review progress.
 - `label_sheet.py`: writes `LABEL_SHEET.md`, which shows each question with its facts and the
   numbered expected code, for review.
+- `review.py`: reviews the questions one screen at a time in a terminal, with the expected code
+  highlighted. Enter marks a question `reviewed: true`, `e` opens it in your editor, `s` skips,
+  `b` goes back and `q` quits. It saves after every question.
 - `run.py`: runs the configurations and writes the results.
 - `metrics.py`: the metrics, the fact grader, the after-the-fact checks and the grader-check export.
 - `results/`: one set of files per run id:
@@ -72,8 +75,9 @@ logged in `provider_sends`.
      `what calls X`, with no question mark. Their facts should name only locations and callers:
      an answer read from the index states nothing else.
 3. Run `python -m evaluation.benchmark.verify` and fix anything it reports.
-4. Run `python -m evaluation.benchmark.label_sheet`, read the question in `LABEL_SHEET.md`, then set
-   `reviewed: true`.
+4. Run `python -m evaluation.benchmark.review` and press Enter on the question. Or run
+   `python -m evaluation.benchmark.label_sheet`, read it in `LABEL_SHEET.md`, then set
+   `reviewed: true` by hand.
 
 Keep the mix (5 / 6 / 4 per repository) unless you mean to change it: the per-kind results are
 read against it.

@@ -18,7 +18,9 @@ dependencies = [
 ai = ["anthropic>=2.0", "typesafe-sdk>=0.7.5"]
 # Optional sign-in (AUTH_ENABLED): encrypts GitHub tokens at rest.
 auth = ["cryptography>=42"]
-dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6", "evidenceloop[ai]", "evidenceloop[auth]"]
+# ruamel.yaml and rich: the interactive review tools (evaluation/*/review.py).
+dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6", "ruamel.yaml>=0.18", "rich>=13",
+       "evidenceloop[ai]", "evidenceloop[auth]"]
 
 [project.scripts]
 evidenceloop = "cli.main:main"
