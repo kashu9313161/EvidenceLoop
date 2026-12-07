@@ -36,6 +36,15 @@ and calibrated thresholds go in `Thresholds` defaults. Provider calls go through
 `ADDED_COLUMNS` in `storage/database.py`. What's next is in `docs/IMPLEMENTATION_PLAN.md`; how it works is in
 `docs/PROJECT_GUIDE.md`.
 
+The benchmark (`evaluation/benchmark/`, see its `README.md`) asks 45 reviewed questions (`questions.yaml`, checked by
+`verify.py`) over three pinned snapshots under four Ask configurations: `AskOptions` presets in `CONFIGURATIONS` in
+`ask.py` (A0 plain LLM over the truncated source, A code evidence only via `build_evidence(graph=False)`, B full evidence,
+C B plus verification; unverified claims get status `unverified`). They are passed as `ask(..., options=, metered=)` and
+never exposed in the UI or stored as asks. `metrics.py` grades facts with a different LLM from the answering one and
+re-checks every configuration's claims after the fact; `run.py` estimates cost and waits for a yes, enforces
+`--max-usd` through a `Budget` subclass, resumes by `--run-id` and writes `results/<run_id>.json` / `.results.md` /
+`.grader_check.md`. Never run it against a real model without asking the user first; its tests use `FakeProvider`.
+
 When the report's shape changes, bump `REPORT_VERSION` in `report.py` so stored reports are rebuilt, and keep
 `web/src/api.ts` types in step with it.
 
@@ -54,6 +63,9 @@ python -m cli.main serve                                  # web app on http://12
 python -m cli.main analyze https://github.com/owner/repo  # or owner/repo, or a local .zip
 python -m cli.main report "<snapshot_id>"                 # headline, areas, issues as text
 python -m cli.main coverage "<snapshot_id>"
+
+python -m evaluation.benchmark.verify                     # check the benchmark questions against the snapshots
+python -m evaluation.benchmark.run --estimate             # benchmark cost estimate; sends nothing
 
 uvicorn api.main:app --reload --port 8000                 # API with reload
 cd web && npm install && npm run dev                      # UI with hot reload on :5173
@@ -96,7 +108,9 @@ contains tables for future stages: `files_fts` (FTS5) and `graph_nodes`/`graph_e
 
 ## Testing gotchas
 
-- Tests must stay offline. Build archives in memory (`make_zip`, `make_zip_entries`) and use `github_transport(...)` to
+- Tests must stay offline and never call real models (CI included): use `FakeProvider` and a fixed evaluator
+  (`FixedEvaluator` in `tests/test_ask.py`); the benchmark tests run on the `shop` fixture snapshot.
+- Build archives in memory (`make_zip`, `make_zip_entries`) and use `github_transport(...)` to
   fake the GitHub API.
 - Use the `isolated_storage` fixture for anything that touches disk or the DB. It monkeypatches
   `config.DATABASE_PATH` (read at call time) **and** `service.REPOSITORIES_DIR` (imported by name into the service
