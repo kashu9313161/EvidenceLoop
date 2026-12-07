@@ -269,8 +269,8 @@ def test_summary_per_configuration(records):
     assert c["raw_unsupported_rate"] == pytest.approx(2 / 3)
     assert c["claims"] == {VERIFIED: 1, REJECTED: 1, INSUFFICIENT: 1}
     assert (c["latency_p50_ms"], c["latency_p95_ms"]) == (80, 250)
-    assert c["cost_per_question"] == pytest.approx(0.0009)  # the judge's price is unknown
-    assert c["cost_unknown"] == 1
+    assert c["cost_per_question"] is None  # the judge's price is unknown: no average
+    assert c["cost_unknown"] == 1 and c["cost_total"] == pytest.approx(0.0009)
     assert (c["lookup_accuracy"], c["lookup_zero_ai"]) == (0.0, 0.0)
 
 

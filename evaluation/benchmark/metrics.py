@@ -318,7 +318,8 @@ def summarize(records: list[dict], questions: dict[str, dict]) -> dict:
         "latency_p50_ms": percentile(latencies, 50),
         "latency_p95_ms": percentile(latencies, 95),
         "tokens_per_question": _avg(tokens),
-        "cost_per_question": _avg(costs),
+        # No average when any price is unknown: averaging the known ones would understate it.
+        "cost_per_question": mean(costs) if None not in costs else None,
         "cost_total": sum(c for c in costs if c is not None),
         "cost_unknown": sum(c is None for c in costs),
         "overhead_cost_total": sum(c for c in overhead if c is not None),
