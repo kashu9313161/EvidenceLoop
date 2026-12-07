@@ -1,0 +1,631 @@
+# EvidenceLoop benchmark: does Ask's retrieval and verification beat a plain LLM?
+#
+# 45 questions over 3 pinned snapshots, 15 each: 5 lookups, 6 how-it-works, 4 change-impact.
+# Drafted by reading the code; every one starts `reviewed: false`.
+#
+# Reviewing (LABEL_SHEET.md shows each question with its expected code):
+#   - question:        clear, answerable from the code, one thing asked.
+#   - expected_facts:  2-4 short facts a correct answer must contain. The grader checks each one
+#                      separately, so keep them specific and independent.
+#   - expected_paths:  where the answer lives. `start`/`end` are 1-based and inclusive; a cited
+#                      range counts if it overlaps one of these. `contains` is optional: text that
+#                      must appear inside the range, so verify catches a range that drifted.
+#   Then set `reviewed: true`. `python -m evaluation.benchmark.verify` re-reads every range and
+#   reports progress; run.py refuses unreviewed questions (except with --allow-unreviewed).
+#
+# kind: lookup | how_it_works | change_impact
+
+version: 1
+
+questions:
+  # ------------------------------------------------------------------ pallets/itsdangerous
+  - id: ids-l1
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: lookup
+    question: "where is derive_key defined"
+    expected_facts:
+      - "derive_key is a method of the Signer class"
+      - "It is defined in src/itsdangerous/signer.py"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 182, end: 213, contains: "def derive_key"}
+    reviewed: false
+
+  - id: ids-l2
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: lookup
+    question: "what calls derive_key"
+    expected_facts:
+      - "Signer.get_signature calls derive_key to get the signing key"
+      - "Signer.verify_signature calls derive_key once for each secret key it tries"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 215, end: 220, contains: "key = self.derive_key()"}
+      - {path: src/itsdangerous/signer.py, start: 227, end: 242, contains: "self.derive_key(secret_key)"}
+    reviewed: false
+
+  - id: ids-l3
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: lookup
+    question: "what calls load_payload"
+    expected_facts:
+      - "Serializer.loads calls load_payload on the unsigned value"
+      - "Serializer._loads_unsafe_impl calls load_payload on the payload of a BadSignature"
+      - "TimedSerializer.loads calls load_payload"
+    expected_paths:
+      - {path: src/itsdangerous/serializer.py, start: 328, end: 343, contains: "self.load_payload(signer.unsign(s))"}
+      - {path: src/itsdangerous/serializer.py, start: 367, end: 395, contains: "self.load_payload(e.payload"}
+      - {path: src/itsdangerous/timed.py, start: 185, end: 220, contains: "payload = self.load_payload(base64d)"}
+    reviewed: false
+
+  - id: ids-l4
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: lookup
+    question: "where is want_bytes defined"
+    expected_facts:
+      - "want_bytes is a function in src/itsdangerous/encoding.py"
+      - "It encodes a str to bytes (UTF-8 by default) and returns bytes unchanged"
+    expected_paths:
+      - {path: src/itsdangerous/encoding.py, start: 11, end: 17, contains: "def want_bytes"}
+    reviewed: false
+
+  - id: ids-l5
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: lookup
+    question: "what calls make_signer"
+    expected_facts:
+      - "Serializer.iter_unsigners calls make_signer for the first signer it yields"
+      - "Serializer.dumps calls make_signer to sign the payload"
+    expected_paths:
+      - {path: src/itsdangerous/serializer.py, start: 287, end: 307, contains: "yield self.make_signer(salt)"}
+      - {path: src/itsdangerous/serializer.py, start: 309, end: 320, contains: "self.make_signer(salt).sign(payload)"}
+    reviewed: false
+
+  - id: ids-h1
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "How does Signer sign a value, and how does unsign check the signature?"
+    expected_facts:
+      - "sign appends the separator and a base64-encoded signature to the value"
+      - "The signature is computed by the signing algorithm (HMAC by default) with a key derived from the secret key and salt"
+      - "unsign splits the signed value at the last separator and raises BadSignature if there is no separator or the signature doesn't match"
+      - "Verification tries each secret key, newest first"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 215, end: 225, contains: "def sign"}
+      - {path: src/itsdangerous/signer.py, start: 227, end: 242, contains: "reversed(self.secret_keys)"}
+      - {path: src/itsdangerous/signer.py, start: 244, end: 256, contains: "rsplit(self.sep, 1)"}
+    reviewed: false
+
+  - id: ids-h2
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "How does itsdangerous support rotating secret keys?"
+    expected_facts:
+      - "secret_key can be a list of keys, oldest to newest"
+      - "The newest (last) key is used for signing"
+      - "verify_signature tries every key, starting with the newest, so older signatures still verify"
+      - "Serializers pass the whole key list to the signer they create"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 67, end: 73, contains: "def _make_keys_list"}
+      - {path: src/itsdangerous/signer.py, start: 182, end: 198, contains: "secret_key = self.secret_keys[-1]"}
+      - {path: src/itsdangerous/signer.py, start: 227, end: 242, contains: "reversed(self.secret_keys)"}
+      - {path: src/itsdangerous/serializer.py, start: 278, end: 285, contains: "self.signer(self.secret_keys"}
+    reviewed: false
+
+  - id: ids-h3
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "How does TimestampSigner enforce max_age when unsigning?"
+    expected_facts:
+      - "sign adds a base64-encoded timestamp between the value and the signature"
+      - "unsign computes the age as the current timestamp minus the signed timestamp"
+      - "If the age is greater than max_age it raises SignatureExpired"
+      - "A negative age (a timestamp in the future) also raises SignatureExpired"
+    expected_paths:
+      - {path: src/itsdangerous/timed.py, start: 45, end: 51, contains: "int_to_bytes(self.get_timestamp())"}
+      - {path: src/itsdangerous/timed.py, start: 138, end: 153, contains: "age = self.get_timestamp() - ts_int"}
+    reviewed: false
+
+  - id: ids-h4
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "How does URLSafeSerializer decide whether to compress the payload, and how does it load it back?"
+    expected_facts:
+      - "dump_payload zlib-compresses the JSON and keeps the compressed form only if it is shorter than the original minus one byte"
+      - "A compressed payload is base64-encoded and prefixed with a dot"
+      - "load_payload strips a leading dot and zlib-decompresses after base64 decoding"
+    expected_paths:
+      - {path: src/itsdangerous/url_safe.py, start: 55, end: 69, contains: "zlib.compress(json)"}
+      - {path: src/itsdangerous/url_safe.py, start: 23, end: 53, contains: "payload.startswith(b\".\")"}
+    reviewed: false
+
+  - id: ids-h5
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "Which key derivation methods does Signer support, and which one is the default?"
+    expected_facts:
+      - "The supported methods are concat, django-concat, hmac and none"
+      - "The default is django-concat, which hashes the salt, b\"signer\" and the secret key"
+      - "An unknown method raises TypeError"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 122, end: 127, contains: "default_key_derivation: str = \"django-concat\""}
+      - {path: src/itsdangerous/signer.py, start: 200, end: 213, contains: "Unknown key derivation method"}
+    reviewed: false
+
+  - id: ids-h6
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: how_it_works
+    question: "How does Serializer.loads use fallback signers?"
+    expected_facts:
+      - "iter_unsigners yields the configured signer first, then each fallback signer for every secret key"
+      - "loads tries each signer in turn and returns the payload from the first that unsigns successfully"
+      - "If every signer fails, loads raises the last BadSignature"
+    expected_paths:
+      - {path: src/itsdangerous/serializer.py, start: 287, end: 307, contains: "for fallback in self.fallback_signers"}
+      - {path: src/itsdangerous/serializer.py, start: 328, end: 343, contains: "raise t.cast(BadSignature, last_exception)"}
+    reviewed: false
+
+  - id: ids-c1
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: change_impact
+    question: "What breaks if I change Signer.unsign to split on the first separator instead of the last?"
+    expected_facts:
+      - "A value that itself contains the separator would be split in the wrong place, so valid signatures fail with BadSignature"
+      - "TimestampSigner signs value + sep + timestamp, so every timed signature contains the separator and would fail"
+      - "Serializers that sign payloads containing the separator (for example a URL-safe compressed payload starting with a dot) would fail to load"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 244, end: 256, contains: "rsplit(self.sep, 1)"}
+      - {path: src/itsdangerous/timed.py, start: 45, end: 51, contains: "value = value + sep + timestamp"}
+      - {path: src/itsdangerous/url_safe.py, start: 64, end: 69, contains: "base64d = b\".\" + base64d"}
+    reviewed: false
+
+  - id: ids-c2
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: change_impact
+    question: "What breaks if I change Signer's default key_derivation from django-concat to hmac?"
+    expected_facts:
+      - "The derived key changes, so signatures made with the old default no longer verify (BadSignature)"
+      - "Every Serializer and TimestampSigner using the default signer is affected, so existing tokens become invalid"
+      - "Code that passes key_derivation explicitly is not affected"
+    expected_paths:
+      - {path: src/itsdangerous/signer.py, start: 122, end: 127, contains: "default_key_derivation"}
+      - {path: src/itsdangerous/signer.py, start: 160, end: 163, contains: "key_derivation = self.default_key_derivation"}
+      - {path: src/itsdangerous/signer.py, start: 200, end: 209, contains: "self.salt + b\"signer\" + secret_key"}
+    reviewed: false
+
+  - id: ids-c3
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: change_impact
+    question: "What breaks if I remove the age < 0 check from TimestampSigner.unsign?"
+    expected_facts:
+      - "Signatures with a timestamp in the future would be accepted"
+      - "Only ages greater than max_age would still raise SignatureExpired"
+      - "TimedSerializer.loads (and URLSafeTimedSerializer) inherit the change because they call the signer's unsign with max_age"
+    expected_paths:
+      - {path: src/itsdangerous/timed.py, start: 138, end: 153, contains: "if age < 0:"}
+      - {path: src/itsdangerous/timed.py, start: 185, end: 220, contains: "s, max_age=max_age, return_timestamp=True"}
+    reviewed: false
+
+  - id: ids-c4
+    snapshot: "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+    kind: change_impact
+    question: "What breaks if base64_decode stops adding back the = padding?"
+    expected_facts:
+      - "base64_encode strips the = padding, so decoding unpadded data would raise BadData"
+      - "verify_signature returns False when the signature can't be decoded, so valid signatures would be rejected"
+      - "Timestamps and URL-safe payloads are also base64-decoded and would fail"
+    expected_paths:
+      - {path: src/itsdangerous/encoding.py, start: 20, end: 38, contains: "string += b\"=\" * (-len(string) % 4)"}
+      - {path: src/itsdangerous/signer.py, start: 227, end: 232, contains: "sig = base64_decode(sig)"}
+      - {path: src/itsdangerous/timed.py, start: 112, end: 115, contains: "bytes_to_int(base64_decode(ts_bytes))"}
+      - {path: src/itsdangerous/url_safe.py, start: 36, end: 42, contains: "json = base64_decode(payload)"}
+    reviewed: false
+
+  # ------------------------------------------------------------------ karpathy/minbpe
+  - id: mb-l1
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: lookup
+    question: "where is get_stats defined"
+    expected_facts:
+      - "get_stats is a function in minbpe/base.py"
+      - "It counts how often each consecutive pair of ids occurs"
+    expected_paths:
+      - {path: minbpe/base.py, start: 13, end: 22, contains: "def get_stats"}
+    reviewed: false
+
+  - id: mb-l2
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: lookup
+    question: "what calls merge"
+    expected_facts:
+      - "BasicTokenizer.train and BasicTokenizer.encode call merge"
+      - "RegexTokenizer.train calls merge on every chunk"
+      - "RegexTokenizer._encode_chunk calls merge"
+    expected_paths:
+      - {path: minbpe/basic.py, start: 31, end: 42, contains: "ids = merge(ids, pair, idx)"}
+      - {path: minbpe/basic.py, start: 57, end: 74, contains: "ids = merge(ids, pair, idx)"}
+      - {path: minbpe/regex.py, start: 49, end: 63, contains: "merge(chunk_ids, pair, idx)"}
+      - {path: minbpe/regex.py, start: 92, end: 109, contains: "ids = merge(ids, pair, idx)"}
+    reviewed: false
+
+  - id: mb-l3
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: lookup
+    question: "what calls _build_vocab"
+    expected_facts:
+      - "Tokenizer.__init__ calls _build_vocab"
+      - "Tokenizer.load calls _build_vocab after reading the model file"
+    expected_paths:
+      - {path: minbpe/base.py, start: 69, end: 74, contains: "self.vocab = self._build_vocab()"}
+      - {path: minbpe/base.py, start: 163, end: 165, contains: "self.vocab = self._build_vocab()"}
+    reviewed: false
+
+  - id: mb-l4
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: lookup
+    question: "where is recover_merges defined"
+    expected_facts:
+      - "recover_merges is a function in minbpe/gpt4.py"
+      - "It rebuilds the merge pairs from tiktoken's mergeable ranks using bpe"
+    expected_paths:
+      - {path: minbpe/gpt4.py, start: 29, end: 46, contains: "def recover_merges"}
+    reviewed: false
+
+  - id: mb-l5
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: lookup
+    question: "what calls render_token"
+    expected_facts:
+      - "Tokenizer.save calls render_token when writing the .vocab file"
+      - "GPT4Tokenizer.save_vocab calls render_token"
+    expected_paths:
+      - {path: minbpe/base.py, start: 117, end: 138, contains: "s = render_token(token)"}
+      - {path: minbpe/gpt4.py, start: 109, end: 130, contains: "s = render_token(token)"}
+    reviewed: false
+
+  - id: mb-h1
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "How does BasicTokenizer.train build its merges?"
+    expected_facts:
+      - "The text is encoded to UTF-8 bytes, giving ids in the range 0-255"
+      - "It runs vocab_size - 256 merges, each time picking the most frequent consecutive pair counted by get_stats"
+      - "Each new token gets the next id (256 + i) and merge replaces every occurrence of the pair with it"
+      - "Each merge is recorded in merges and the vocab entry is the two parts' bytes joined"
+    expected_paths:
+      - {path: minbpe/basic.py, start: 20, end: 49, contains: "pair = max(stats, key=stats.get)"}
+      - {path: minbpe/base.py, start: 13, end: 41, contains: "def merge"}
+    reviewed: false
+
+  - id: mb-h2
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "How does BasicTokenizer encode text once it has been trained?"
+    expected_facts:
+      - "It starts from the text's UTF-8 bytes"
+      - "It repeatedly picks the pair with the lowest merge index, the one learned earliest"
+      - "It stops when no remaining pair is in merges"
+    expected_paths:
+      - {path: minbpe/basic.py, start: 57, end: 74, contains: "self.merges.get(p, float(\"inf\"))"}
+    reviewed: false
+
+  - id: mb-h3
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "How does RegexTokenizer.encode handle special tokens?"
+    expected_facts:
+      - "allowed_special can be \"all\", \"none\", \"none_raise\" (the default) or a set of tokens"
+      - "With none_raise it asserts that no special token appears in the text"
+      - "It splits the text on a regex of the allowed special tokens and maps each one straight to its id"
+      - "The other parts are encoded with encode_ordinary"
+    expected_paths:
+      - {path: minbpe/regex.py, start: 123, end: 164, contains: "special_pattern = \"(\""}
+    reviewed: false
+
+  - id: mb-h4
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "How does RegexTokenizer's training differ from BasicTokenizer's?"
+    expected_facts:
+      - "RegexTokenizer first splits the text into chunks with a split pattern (GPT-4's by default)"
+      - "Pair counts are summed across chunks, so merges never cross a chunk boundary"
+      - "BasicTokenizer treats the whole text as one byte sequence"
+    expected_paths:
+      - {path: minbpe/regex.py, start: 24, end: 34, contains: "GPT4_SPLIT_PATTERN if pattern is None"}
+      - {path: minbpe/regex.py, start: 36, end: 63, contains: "get_stats(chunk_ids, stats)"}
+      - {path: minbpe/basic.py, start: 24, end: 39, contains: "ids = list(text_bytes)"}
+    reviewed: false
+
+  - id: mb-h5
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "How does GPT4Tokenizer reproduce tiktoken's cl100k_base tokenizer?"
+    expected_facts:
+      - "It loads the cl100k_base mergeable ranks from tiktoken"
+      - "recover_merges reconstructs the pair merges by running bpe on each token"
+      - "byte_shuffle permutes the raw bytes before encoding, and decode undoes it"
+      - "It registers GPT-4's special tokens"
+    expected_paths:
+      - {path: minbpe/gpt4.py, start: 57, end: 79, contains: "tiktoken.get_encoding(\"cl100k_base\")"}
+      - {path: minbpe/gpt4.py, start: 29, end: 46, contains: "pair = tuple(bpe(mergeable_ranks, token, max_rank=rank))"}
+      - {path: minbpe/gpt4.py, start: 81, end: 92, contains: "self.inverse_byte_shuffle[b]"}
+    reviewed: false
+
+  - id: mb-h6
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: how_it_works
+    question: "What does the .model file written by Tokenizer.save contain, and how does load read it back?"
+    expected_facts:
+      - "It starts with the version line \"minbpe v1\", then the split pattern"
+      - "Next come the number of special tokens and each special token with its id"
+      - "Then each merge pair, one per line"
+      - "load gives the merges ids in file order starting at 256, then rebuilds the vocab"
+    expected_paths:
+      - {path: minbpe/base.py, start: 104, end: 116, contains: "f.write(\"minbpe v1\\n\")"}
+      - {path: minbpe/base.py, start: 140, end: 165, contains: "merges[(idx1, idx2)] = idx"}
+    reviewed: false
+
+  - id: mb-c1
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: change_impact
+    question: "What breaks if Tokenizer.save writes the merges in a different order?"
+    expected_facts:
+      - "load assigns merge ids by line order starting at 256, so a loaded tokenizer would get the wrong ids"
+      - "encode prefers the merge with the lowest index, so tokenization would change"
+      - "The vocab is rebuilt from the merges, so decode would map ids to the wrong bytes"
+    expected_paths:
+      - {path: minbpe/base.py, start: 114, end: 116, contains: "for idx1, idx2 in self.merges:"}
+      - {path: minbpe/base.py, start: 158, end: 165, contains: "idx += 1"}
+      - {path: minbpe/basic.py, start: 61, end: 73, contains: "self.merges.get(p, float(\"inf\"))"}
+    reviewed: false
+
+  - id: mb-c2
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: change_impact
+    question: "What breaks if I remove the counts argument from get_stats?"
+    expected_facts:
+      - "RegexTokenizer.train passes a shared stats dict to add up counts across chunks, so it would break"
+      - "BasicTokenizer.train, BasicTokenizer.encode and RegexTokenizer._encode_chunk call get_stats with ids only and keep working"
+    expected_paths:
+      - {path: minbpe/base.py, start: 13, end: 22, contains: "counts = {} if counts is None else counts"}
+      - {path: minbpe/regex.py, start: 49, end: 56, contains: "get_stats(chunk_ids, stats)"}
+      - {path: minbpe/basic.py, start: 31, end: 35, contains: "stats = get_stats(ids)"}
+    reviewed: false
+
+  - id: mb-c3
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: change_impact
+    question: "What breaks if I remove byte_shuffle from GPT4Tokenizer?"
+    expected_facts:
+      - "Encoding would no longer match tiktoken's cl100k_base ids, because the raw bytes' ranks are permuted"
+      - "decode applies inverse_byte_shuffle, so decoding would return the wrong bytes"
+      - "save_vocab uses inverse_byte_shuffle too"
+      - "The tiktoken equality tests would fail"
+    expected_paths:
+      - {path: minbpe/gpt4.py, start: 72, end: 77, contains: "self.byte_shuffle = "}
+      - {path: minbpe/gpt4.py, start: 81, end: 92, contains: "self.byte_shuffle[b]"}
+      - {path: minbpe/gpt4.py, start: 114, end: 118, contains: "self.inverse_byte_shuffle[idx]"}
+      - {path: tests/test_tokenizer.py, start: 63, end: 77, contains: "assert gpt4_tokenizer_ids == tiktoken_ids"}
+    reviewed: false
+
+  - id: mb-c4
+    snapshot: "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+    kind: change_impact
+    question: "What breaks if I rename Tokenizer._build_vocab?"
+    expected_facts:
+      - "Tokenizer.__init__ and Tokenizer.load call it, so both would fail"
+      - "BasicTokenizer and RegexTokenizer call super().__init__(), so constructing them would fail"
+      - "GPT4Tokenizer builds its own vocab but still calls the base __init__ through RegexTokenizer, so it would fail too"
+    expected_paths:
+      - {path: minbpe/base.py, start: 69, end: 74, contains: "self.vocab = self._build_vocab()"}
+      - {path: minbpe/base.py, start: 163, end: 165, contains: "self.vocab = self._build_vocab()"}
+      - {path: minbpe/basic.py, start: 17, end: 18, contains: "super().__init__()"}
+      - {path: minbpe/regex.py, start: 24, end: 34, contains: "super().__init__()"}
+    reviewed: false
+
+  # ------------------------------------------------------------------ fastapi/fastapi
+  - id: fa-l1
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: lookup
+    question: "where is solve_dependencies defined"
+    expected_facts:
+      - "solve_dependencies is a function in fastapi/dependencies/utils.py"
+      - "It is an async function that returns a SolvedDependency"
+    expected_paths:
+      - {path: fastapi/dependencies/utils.py, start: 671, end: 829, contains: "async def solve_dependencies"}
+    reviewed: false
+
+  - id: fa-l2
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: lookup
+    question: "what calls is_body_allowed_for_status_code"
+    expected_facts:
+      - "http_exception_handler calls it before building a JSON response"
+      - "The request handler built by get_request_handler calls it to empty the body when none is allowed"
+      - "_populate_api_route_state calls it to assert that response models are only used with status codes that allow a body"
+      - "get_openapi_path calls it when documenting responses"
+    expected_paths:
+      - {path: fastapi/exception_handlers.py, start: 11, end: 17, contains: "is_body_allowed_for_status_code(exc.status_code)"}
+      - {path: fastapi/routing.py, start: 805, end: 806, contains: "is_body_allowed_for_status_code(response.status_code)"}
+      - {path: fastapi/routing.py, start: 1132, end: 1135, contains: "is_body_allowed_for_status_code(additional_status_code)"}
+      - {path: fastapi/routing.py, start: 1193, end: 1196, contains: "is_body_allowed_for_status_code(status_code)"}
+      - {path: fastapi/openapi/utils.py, start: 411, end: 411, contains: "is_body_allowed_for_status_code(route.status_code)"}
+    reviewed: false
+
+  - id: fa-l3
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: lookup
+    question: "where is get_authorization_scheme_param defined"
+    expected_facts:
+      - "get_authorization_scheme_param is a function in fastapi/security/utils.py"
+      - "It splits an Authorization header value into a scheme and a parameter at the first space"
+    expected_paths:
+      - {path: fastapi/security/utils.py, start: 1, end: 7, contains: "def get_authorization_scheme_param"}
+    reviewed: false
+
+  - id: fa-l4
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: lookup
+    question: "what calls serialize_response"
+    expected_facts:
+      - "Only the request handler built by get_request_handler calls serialize_response"
+      - "It is called when the endpoint returns something that isn't already a Response"
+    expected_paths:
+      - {path: fastapi/routing.py, start: 767, end: 796, contains: "content = await serialize_response("}
+    reviewed: false
+
+  - id: fa-l5
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: lookup
+    question: "where is jsonable_encoder defined"
+    expected_facts:
+      - "jsonable_encoder is a function in fastapi/encoders.py"
+      - "It converts Pydantic models, dataclasses, dicts, lists and other objects into JSON-compatible data"
+    expected_paths:
+      - {path: fastapi/encoders.py, start: 129, end: 366, contains: "def jsonable_encoder"}
+    reviewed: false
+
+  - id: fa-h1
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does FastAPI turn a malformed JSON request body into an error response?"
+    expected_facts:
+      - "A JSONDecodeError while reading the body becomes a RequestValidationError of type json_invalid, located at the body and the error position"
+      - "The default handler for RequestValidationError returns status 422 with the errors under \"detail\""
+      - "Other exceptions while parsing the body become an HTTPException with status 400, \"There was an error parsing the body\""
+    expected_paths:
+      - {path: fastapi/routing.py, start: 489, end: 516, contains: "\"type\": \"json_invalid\""}
+      - {path: fastapi/exception_handlers.py, start: 20, end: 26, contains: "status_code=422"}
+      - {path: fastapi/applications.py, start: 1029, end: 1032, contains: "RequestValidationError, request_validation_exception_handler"}
+    reviewed: false
+
+  - id: fa-h2
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does solve_dependencies resolve sub-dependencies, overrides and the per-request cache?"
+    expected_facts:
+      - "It solves each sub-dependency recursively before calling it"
+      - "A dependency override replaces the callable and the dependant is rebuilt with get_dependant"
+      - "With use_cache, a result already in dependency_cache for the same key is reused instead of calling the dependency again"
+      - "Generator dependencies are entered on an exit stack; sync callables run in a threadpool"
+    expected_paths:
+      - {path: fastapi/dependencies/utils.py, start: 704, end: 775, contains: "dependency_cache[sub_dependant_cache_key]"}
+      - {path: fastapi/dependencies/utils.py, start: 631, end: 659, contains: "return await stack.enter_async_context(cm)"}
+    reviewed: false
+
+  - id: fa-h3
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does FastAPI decide whether a response is allowed to have a body?"
+    expected_facts:
+      - "is_body_allowed_for_status_code returns False for status codes below 200 and for 204, 205 and 304"
+      - "None and OpenAPI ranges such as \"default\" or \"2XX\" are allowed"
+      - "The request handler empties response.body when the status doesn't allow one"
+      - "http_exception_handler returns a plain Response without a JSON body for such status codes"
+    expected_paths:
+      - {path: fastapi/utils.py, start: 26, end: 40, contains: "{204, 205, 304}"}
+      - {path: fastapi/routing.py, start: 805, end: 806, contains: "response.body = b\"\""}
+      - {path: fastapi/exception_handlers.py, start: 11, end: 17, contains: "return Response(status_code=exc.status_code, headers=headers)"}
+    reviewed: false
+
+  - id: fa-h4
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does jsonable_encoder convert Pydantic models and other objects?"
+    expected_facts:
+      - "A custom_encoder for the object's type is used first"
+      - "A Pydantic BaseModel is dumped with model_dump(mode=\"json\") and the result is encoded recursively"
+      - "Known types use ENCODERS_BY_TYPE, for example datetimes become ISO strings and Decimal becomes int or float"
+      - "Anything else is converted with dict(obj), then vars(obj), and raises ValueError if both fail"
+    expected_paths:
+      - {path: fastapi/encoders.py, start: 231, end: 258, contains: "obj.model_dump("}
+      - {path: fastapi/encoders.py, start: 84, end: 112, contains: "ENCODERS_BY_TYPE"}
+      - {path: fastapi/encoders.py, start: 336, end: 366, contains: "data = vars(obj)"}
+    reviewed: false
+
+  - id: fa-h5
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does OAuth2PasswordBearer get the token from a request?"
+    expected_facts:
+      - "It reads the Authorization header and splits it into scheme and parameter with get_authorization_scheme_param"
+      - "If the header is missing or the scheme isn't bearer (case-insensitive), it raises a 401 \"Not authenticated\" error with WWW-Authenticate: Bearer when auto_error is on"
+      - "With auto_error off it returns None instead"
+      - "Otherwise it returns the token (the parameter)"
+    expected_paths:
+      - {path: fastapi/security/oauth2.py, start: 536, end: 544, contains: "scheme.lower() != \"bearer\""}
+      - {path: fastapi/security/oauth2.py, start: 401, end: 421, contains: "\"WWW-Authenticate\": \"Bearer\""}
+      - {path: fastapi/security/utils.py, start: 1, end: 7, contains: "partition(\" \")"}
+    reviewed: false
+
+  - id: fa-h6
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: how_it_works
+    question: "How does the request handler turn an endpoint's return value into a response?"
+    expected_facts:
+      - "run_endpoint_function awaits an async endpoint or runs a sync one in a threadpool"
+      - "If the endpoint returns a Response it is used as is, with the background tasks attached if it has none"
+      - "Otherwise serialize_response validates the value against the response field (raising ResponseValidationError) and serializes it, or uses jsonable_encoder when there is no response field"
+      - "Without a custom response class it uses the dump_json fast path and returns JSON bytes directly"
+    expected_paths:
+      - {path: fastapi/routing.py, start: 372, end: 385, contains: "run_in_threadpool("}
+      - {path: fastapi/routing.py, start: 762, end: 804, contains: "raw_response.background = solved_result.background_tasks"}
+      - {path: fastapi/routing.py, start: 329, end: 369, contains: "raise ResponseValidationError("}
+    reviewed: false
+
+  - id: fa-c1
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: change_impact
+    question: "What breaks if is_body_allowed_for_status_code allows a body for status 204?"
+    expected_facts:
+      - "The request handler would stop emptying the body of 204 responses"
+      - "http_exception_handler would send a JSON body for a 204 HTTPException"
+      - "Route setup would no longer reject a response model on a 204 route or in additional responses"
+      - "The OpenAPI schema would document response content for 204"
+    expected_paths:
+      - {path: fastapi/utils.py, start: 26, end: 40, contains: "{204, 205, 304}"}
+      - {path: fastapi/routing.py, start: 805, end: 806, contains: "response.body = b\"\""}
+      - {path: fastapi/exception_handlers.py, start: 11, end: 17, contains: "is_body_allowed_for_status_code(exc.status_code)"}
+      - {path: fastapi/routing.py, start: 1193, end: 1196, contains: "must not have a response body"}
+      - {path: fastapi/openapi/utils.py, start: 411, end: 411, contains: "is_body_allowed_for_status_code(route.status_code)"}
+    reviewed: false
+
+  - id: fa-c2
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: change_impact
+    question: "What breaks if I change the format of the ids generate_unique_id produces?"
+    expected_facts:
+      - "route.unique_id changes for every route without an explicit operation_id"
+      - "The OpenAPI operationId comes from unique_id, so generated API clients would change"
+      - "Generated response model names (Response_..._{unique_id}) change"
+      - "Routes with an operation_id or a custom generate_unique_id_function are not affected"
+    expected_paths:
+      - {path: fastapi/utils.py, start: 95, end: 100, contains: "def generate_unique_id"}
+      - {path: fastapi/routing.py, start: 1112, end: 1118, contains: "route.unique_id = route.operation_id or current_generate_unique_id(route)"}
+      - {path: fastapi/openapi/utils.py, start: 288, end: 297, contains: "operation[\"operationId\"] = operation_id"}
+      - {path: fastapi/routing.py, start: 1197, end: 1197, contains: "response_name = \"Response_\" + route.unique_id"}
+    reviewed: false
+
+  - id: fa-c3
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: change_impact
+    question: "What breaks if request_validation_exception_handler returns status 400 instead of 422?"
+    expected_facts:
+      - "It is the default handler for RequestValidationError, so every validation error (bad parameters, body, invalid JSON) would return 400"
+      - "The OpenAPI schema still documents a 422 Validation Error response, so the docs would no longer match"
+      - "Apps that register their own RequestValidationError handler are not affected"
+    expected_paths:
+      - {path: fastapi/exception_handlers.py, start: 20, end: 26, contains: "status_code=422"}
+      - {path: fastapi/applications.py, start: 1026, end: 1032, contains: "self.exception_handlers.setdefault("}
+      - {path: fastapi/openapi/utils.py, start: 509, end: 521, contains: "\"description\": \"Validation Error\""}
+    reviewed: false
+
+  - id: fa-c4
+    snapshot: "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+    kind: change_impact
+    question: "What breaks if solve_dependencies stops using the per-request dependency cache?"
+    expected_facts:
+      - "A dependency used in several places in one request would be called once per use instead of once"
+      - "Generator dependencies would run their setup and teardown more than once per request"
+      - "Dependencies declared with use_cache=False already behave this way and would not change"
+    expected_paths:
+      - {path: fastapi/dependencies/utils.py, start: 742, end: 775, contains: "if sub_dependant.use_cache and sub_dependant_cache_key in dependency_cache:"}
+    reviewed: false
