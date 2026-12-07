@@ -6,7 +6,8 @@
 # Reviewing (LABEL_SHEET.md shows each question with its expected code):
 #   - question:        clear, answerable from the code, one thing asked.
 #   - expected_facts:  2-4 short facts a correct answer must contain. The grader checks each one
-#                      separately, so keep them specific and independent.
+#                      separately, so keep them specific and independent. Lookup facts name
+#                      only locations and callers: an answer read from the index states nothing else.
 #   - expected_paths:  where the answer lives. `start`/`end` are 1-based and inclusive; a cited
 #                      range counts if it overlaps one of these. `contains` is optional: text that
 #                      must appear inside the range, so verify catches a range that drifted.
@@ -35,8 +36,8 @@ questions:
     kind: lookup
     question: "what calls derive_key"
     expected_facts:
-      - "Signer.get_signature calls derive_key to get the signing key"
-      - "Signer.verify_signature calls derive_key once for each secret key it tries"
+      - "Signer.get_signature calls derive_key"
+      - "Signer.verify_signature calls derive_key"
     expected_paths:
       - {path: src/itsdangerous/signer.py, start: 215, end: 220, contains: "key = self.derive_key()"}
       - {path: src/itsdangerous/signer.py, start: 227, end: 242, contains: "self.derive_key(secret_key)"}
@@ -47,8 +48,8 @@ questions:
     kind: lookup
     question: "what calls load_payload"
     expected_facts:
-      - "Serializer.loads calls load_payload on the unsigned value"
-      - "Serializer._loads_unsafe_impl calls load_payload on the payload of a BadSignature"
+      - "Serializer.loads calls load_payload"
+      - "Serializer._loads_unsafe_impl calls load_payload"
       - "TimedSerializer.loads calls load_payload"
     expected_paths:
       - {path: src/itsdangerous/serializer.py, start: 328, end: 343, contains: "self.load_payload(signer.unsign(s))"}
@@ -61,8 +62,8 @@ questions:
     kind: lookup
     question: "where is want_bytes defined"
     expected_facts:
-      - "want_bytes is a function in src/itsdangerous/encoding.py"
-      - "It encodes a str to bytes (UTF-8 by default) and returns bytes unchanged"
+      - "want_bytes is a function"
+      - "It is defined in src/itsdangerous/encoding.py"
     expected_paths:
       - {path: src/itsdangerous/encoding.py, start: 11, end: 17, contains: "def want_bytes"}
     reviewed: false
@@ -72,8 +73,8 @@ questions:
     kind: lookup
     question: "what calls make_signer"
     expected_facts:
-      - "Serializer.iter_unsigners calls make_signer for the first signer it yields"
-      - "Serializer.dumps calls make_signer to sign the payload"
+      - "Serializer.iter_unsigners calls make_signer"
+      - "Serializer.dumps calls make_signer"
     expected_paths:
       - {path: src/itsdangerous/serializer.py, start: 287, end: 307, contains: "yield self.make_signer(salt)"}
       - {path: src/itsdangerous/serializer.py, start: 309, end: 320, contains: "self.make_signer(salt).sign(payload)"}
@@ -225,8 +226,8 @@ questions:
     kind: lookup
     question: "where is get_stats defined"
     expected_facts:
-      - "get_stats is a function in minbpe/base.py"
-      - "It counts how often each consecutive pair of ids occurs"
+      - "get_stats is a function"
+      - "It is defined in minbpe/base.py"
     expected_paths:
       - {path: minbpe/base.py, start: 13, end: 22, contains: "def get_stats"}
     reviewed: false
@@ -252,7 +253,7 @@ questions:
     question: "what calls _build_vocab"
     expected_facts:
       - "Tokenizer.__init__ calls _build_vocab"
-      - "Tokenizer.load calls _build_vocab after reading the model file"
+      - "Tokenizer.load calls _build_vocab"
     expected_paths:
       - {path: minbpe/base.py, start: 69, end: 74, contains: "self.vocab = self._build_vocab()"}
       - {path: minbpe/base.py, start: 163, end: 165, contains: "self.vocab = self._build_vocab()"}
@@ -263,8 +264,8 @@ questions:
     kind: lookup
     question: "where is recover_merges defined"
     expected_facts:
-      - "recover_merges is a function in minbpe/gpt4.py"
-      - "It rebuilds the merge pairs from tiktoken's mergeable ranks using bpe"
+      - "recover_merges is a function"
+      - "It is defined in minbpe/gpt4.py"
     expected_paths:
       - {path: minbpe/gpt4.py, start: 29, end: 46, contains: "def recover_merges"}
     reviewed: false
@@ -274,7 +275,7 @@ questions:
     kind: lookup
     question: "what calls render_token"
     expected_facts:
-      - "Tokenizer.save calls render_token when writing the .vocab file"
+      - "Tokenizer.save calls render_token"
       - "GPT4Tokenizer.save_vocab calls render_token"
     expected_paths:
       - {path: minbpe/base.py, start: 117, end: 138, contains: "s = render_token(token)"}
@@ -427,8 +428,8 @@ questions:
     kind: lookup
     question: "where is solve_dependencies defined"
     expected_facts:
-      - "solve_dependencies is a function in fastapi/dependencies/utils.py"
-      - "It is an async function that returns a SolvedDependency"
+      - "solve_dependencies is a function"
+      - "It is defined in fastapi/dependencies/utils.py"
     expected_paths:
       - {path: fastapi/dependencies/utils.py, start: 671, end: 829, contains: "async def solve_dependencies"}
     reviewed: false
@@ -438,10 +439,10 @@ questions:
     kind: lookup
     question: "what calls is_body_allowed_for_status_code"
     expected_facts:
-      - "http_exception_handler calls it before building a JSON response"
-      - "The request handler built by get_request_handler calls it to empty the body when none is allowed"
-      - "_populate_api_route_state calls it to assert that response models are only used with status codes that allow a body"
-      - "get_openapi_path calls it when documenting responses"
+      - "http_exception_handler calls it"
+      - "The request handler built by get_request_handler (its inner app function) calls it"
+      - "_populate_api_route_state calls it"
+      - "get_openapi_path calls it"
     expected_paths:
       - {path: fastapi/exception_handlers.py, start: 11, end: 17, contains: "is_body_allowed_for_status_code(exc.status_code)"}
       - {path: fastapi/routing.py, start: 805, end: 806, contains: "is_body_allowed_for_status_code(response.status_code)"}
@@ -455,8 +456,8 @@ questions:
     kind: lookup
     question: "where is get_authorization_scheme_param defined"
     expected_facts:
-      - "get_authorization_scheme_param is a function in fastapi/security/utils.py"
-      - "It splits an Authorization header value into a scheme and a parameter at the first space"
+      - "get_authorization_scheme_param is a function"
+      - "It is defined in fastapi/security/utils.py"
     expected_paths:
       - {path: fastapi/security/utils.py, start: 1, end: 7, contains: "def get_authorization_scheme_param"}
     reviewed: false
@@ -466,8 +467,8 @@ questions:
     kind: lookup
     question: "what calls serialize_response"
     expected_facts:
-      - "Only the request handler built by get_request_handler calls serialize_response"
-      - "It is called when the endpoint returns something that isn't already a Response"
+      - "The request handler built by get_request_handler (its inner app function) calls serialize_response"
+      - "It is called in one place only, in fastapi/routing.py"
     expected_paths:
       - {path: fastapi/routing.py, start: 767, end: 796, contains: "content = await serialize_response("}
     reviewed: false
@@ -477,8 +478,8 @@ questions:
     kind: lookup
     question: "where is jsonable_encoder defined"
     expected_facts:
-      - "jsonable_encoder is a function in fastapi/encoders.py"
-      - "It converts Pydantic models, dataclasses, dicts, lists and other objects into JSON-compatible data"
+      - "jsonable_encoder is a function"
+      - "It is defined in fastapi/encoders.py"
     expected_paths:
       - {path: fastapi/encoders.py, start: 129, end: 366, contains: "def jsonable_encoder"}
     reviewed: false

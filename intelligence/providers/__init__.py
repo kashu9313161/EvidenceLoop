@@ -19,7 +19,7 @@ DEFAULT_EXPLAIN_MODEL = DEFAULT_MODELS["anthropic"]
 KEY_NAMES = {"anthropic": ("ANTHROPIC_API_KEY",), "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY")}
 
 __all__ = ["DEFAULT_EXPLAIN_MODEL", "DEFAULT_MODELS", "Completion", "Provider", "ProviderError",
-           "ai_status", "chosen_provider", "explain_provider", "provider_for"]
+           "ai_status", "chosen_provider", "explain_provider", "named_provider", "provider_for"]
 
 
 def _key(provider: str) -> str:
@@ -64,6 +64,16 @@ def provider_for(purpose: str) -> Provider | None:
         return None
     model = os.environ.get(f"EL_MODEL_{purpose.upper()}", "").strip() or DEFAULT_MODELS[name]
     return _build(name, _key(name), model)
+
+
+def named_provider(name: str, model: str | None = None) -> Provider | None:
+    """A specific provider ("anthropic" or "gemini") whatever EL_PROVIDER says, or None without
+    its key or SDK. The benchmark uses it to grade with a different model from the answering one."""
+    if name not in KEY_NAMES or not _key(name):
+        return None
+    if name == "anthropic" and importlib.util.find_spec("anthropic") is None:
+        return None
+    return _build(name, _key(name), model or DEFAULT_MODELS[name])
 
 
 def explain_provider() -> Provider | None:
