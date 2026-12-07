@@ -60,7 +60,8 @@ logged in `provider_sends`.
 
 ## Adding a question
 
-1. Use a snapshot that is already in your database (its id looks like `github:owner/name@sha`).
+1. Use a snapshot that is in your database (its id looks like `github:owner/name@sha`). To add a
+   repository, load it at a fixed commit as in [Loading the snapshots](#loading-the-snapshots).
 2. Add an entry to `questions.yaml` with `reviewed: false`.
    - **Facts:** make each one short, specific and independent of the others, because the grader
      judges each fact on its own.
@@ -81,9 +82,38 @@ read against it.
 
 You need two things:
 
-- The snapshots in your local database.
+- The snapshots in your local database (see [Loading the snapshots](#loading-the-snapshots)).
 - An answering model: `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`, with `EL_PROVIDER` to choose when
   both are set.
+
+### Loading the snapshots
+
+`analyze` with a snapshot id that isn't stored yet ingests that exact commit, then analyses it:
+
+```powershell
+python -m cli.main analyze "github:pallets/itsdangerous@672971d66a2ef9f85151e53283113f33d642dabd"
+```
+
+```powershell
+python -m cli.main analyze "github:karpathy/minbpe@1acefe89412b20245db5a22d2a02001e547dc602"
+```
+
+```powershell
+python -m cli.main analyze "github:fastapi/fastapi@05e6df7e906c3decba377c37548019973f40bf15"
+```
+
+`analyze owner/repo --commit <sha>` and a `https://github.com/owner/repo/commit/<sha>` URL (in
+the CLI or the web app) do the same thing. Either way the snapshot id is `github:owner/name@<sha>`,
+the one `questions.yaml` names.
+
+- The commit must be the full 40-character SHA, and GitHub must confirm it is in the history of
+  the repository's default branch. All three are.
+- Don't pass `--scope`. A scoped snapshot gets a different id (`...#folder`) that the questions
+  don't name. All three fit the default source limits (fastapi has about 3,000 source files).
+- Each repository needs only a handful of GitHub API calls, well within the anonymous limit of
+  60 an hour. Set `GITHUB_TOKEN` if you hit it.
+
+Then run `python -m evaluation.benchmark.verify`: it reports any snapshot that is still missing.
 
 `run.py` won't start unless every question is reviewed. Use `--allow-unreviewed` for trial runs
 only.
@@ -159,9 +189,9 @@ The grader is chosen by `metrics.choose_grader`, in this order:
 
 `EL_GRADE_PROVIDER` and `EL_MODEL_GRADE` override this choice.
 
-**Snapshots.** The commits are pinned, but EvidenceLoop ingests a repository's default branch. On
-a fresh machine you get these exact snapshots only while those commits are still the branch tips.
-Otherwise `verify` reports the snapshot as missing. Ingesting a pinned commit isn't supported yet.
+**Snapshots.** The commits are pinned. Load them on a fresh machine (see
+[Loading the snapshots](#loading-the-snapshots)) and you get exactly these snapshots, whatever
+the branches point at today.
 
 ## Reading results.md
 
