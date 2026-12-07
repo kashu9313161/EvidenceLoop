@@ -194,16 +194,16 @@ export function Home() {
         {job ? (
           <Progress job={job} />
         ) : choice ? (
-          <ScopePicker plan={choice.plan} source={choice.source}
+          <ScopePicker plan={choice.plan} source={choice.source} foldersOnly={!!me?.demo}
             onPick={(scope) => start(() => api.analyzeUrl(choice.source, scope))}
             onCancel={() => setChoice(null)} />
         ) : (
           <form
             className={`analyze ${dragging ? 'dragging' : ''}`}
             onSubmit={submit}
-            onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+            onDragOver={(e) => { e.preventDefault(); if (!me?.demo) setDragging(true) }}
             onDragLeave={() => setDragging(false)}
-            onDrop={(e) => { e.preventDefault(); setDragging(false); takeFile(e.dataTransfer.files[0]) }}
+            onDrop={(e) => { e.preventDefault(); setDragging(false); if (!me?.demo) takeFile(e.dataTransfer.files[0]) }}
           >
             <div className="analyze-row">
               <input
@@ -218,6 +218,9 @@ export function Home() {
               <button className="btn btn-primary" type="submit">Analyse</button>
             </div>
             <div className="analyze-foot">
+              {me?.demo ? (
+                <span>Public GitHub repositories only in the demo.</span>
+              ) : (
               <span>
                 {dragging ? 'Drop the ZIP to analyse it' : 'Or drop a ZIP of any project here, or '}
                 {!dragging && (
@@ -232,6 +235,7 @@ export function Home() {
                   </>
                 )}
               </span>
+              )}
               <span className="examples">
                 Try
                 {['pallets/itsdangerous', 'pallets/click'].map((example) => (

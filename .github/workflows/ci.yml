@@ -34,3 +34,19 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+
+  docker:
+    # Builds the image so the Dockerfile can't silently break. Nothing is pushed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg GIT_SHA=${{ github.sha }} -t evidenceloop:ci .
+      - name: Start the image and check /api/health
+        run: |
+          docker run -d --name el -p 8000:8000 evidenceloop:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs el
+          exit 1

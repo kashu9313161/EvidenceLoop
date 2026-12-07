@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from core import demo
+
 # US dollars per million tokens (input, output), standard list prices. A model not listed
 # here still runs; its cost shows as unknown and only the token cap applies.
 PRICES_PER_MTOK = {
@@ -57,8 +59,16 @@ class Budget:
             except ValueError:
                 return default
 
-        return cls(int(number("EL_MAX_TOKENS_PER_ASK", DEFAULT_MAX_TOKENS)),
-                   number("EL_MAX_COST_PER_ASK", DEFAULT_MAX_COST))
+        kind = DemoBudget if demo.demo_enabled() else cls
+        return kind(int(number("EL_MAX_TOKENS_PER_ASK", DEFAULT_MAX_TOKENS)),
+                    number("EL_MAX_COST_PER_ASK", DEFAULT_MAX_COST))
+
+    @classmethod
+    def unlimited(cls) -> Budget:
+        """No per-run limit (file and function explanations), except the public demo's shared
+        daily budget."""
+        kind = DemoBudget if demo.demo_enabled() else cls
+        return kind(max_tokens=10**9, max_cost=10.0**9)
 
     @property
     def tokens(self) -> int:
@@ -91,3 +101,24 @@ class Budget:
                 "output_tokens": self.output_tokens,
                 "cost_usd": round(self.cost, 6) if self.cost_known else None,
                 "max_tokens": self.max_tokens, "max_cost_usd": self.max_cost}
+
+
+class DemoBudget(Budget):
+    """The public demo (EL_DEMO=1): the run's own limits, and also the daily budget that every
+    question and explanation shares (`core.demo.ledger`)."""
+
+    def check(self, model: str, prompt_chars: int, max_output: int) -> None:
+        super().check(model, prompt_chars, max_output)
+        estimate = cost_usd(model, estimate_tokens(prompt_chars), max_output)
+        if estimate is None:
+            raise BudgetExceeded(f"the public demo only uses models with a known price, and "
+                                 f"{model} has none")
+        if not demo.ledger.fits(estimate):
+            raise BudgetExceeded("the public demo's AI budget for today is spent; AI is off "
+                                 "until midnight UTC")
+
+    def record(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
+        cost = super().record(model, input_tokens, output_tokens)
+        if cost is not None:
+            demo.ledger.add(cost)
+        return cost

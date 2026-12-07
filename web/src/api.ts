@@ -310,6 +310,8 @@ export interface Me {
   github_enabled: boolean
   user: MeUser | null
   csrf: string | null
+  /** The public demo (EL_DEMO): a banner, no Remove, no uploads, no sign-in. */
+  demo?: boolean
 }
 
 export interface Job {

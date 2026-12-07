@@ -4136,3 +4136,15 @@ body.sheet-open {
     display: none;
   }
 }
+
+/* The public demo's notice (EL_DEMO=1), above every page. */
+.demo-banner {
+  margin: 0;
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--ink, inherit);
+  background: color-mix(in srgb, var(--accent, #c08a2e) 14%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent, #c08a2e) 35%, transparent);
+}

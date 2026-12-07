@@ -12,11 +12,14 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -33,7 +36,7 @@ from analysis.understanding import explain
 from analysis.understanding.explain import ExplainError
 from analysis.understanding.report import ReportError, load_report, run_full_analysis
 from api import auth
-from core import config
+from core import config, demo
 from core.textio import decode_text
 from ingestion.rules import source_rules
 from ingestion.service import (
@@ -47,6 +50,7 @@ from ingestion.service import (
 )
 from intelligence.ask import AskError, answer_lookup, load_asks
 from intelligence.ask import ask as run_ask
+from intelligence.budget import BudgetExceeded
 from intelligence.evaluators.choice import judge_description
 from intelligence.providers import Provider, ProviderError, ai_status, provider_for
 from storage.database import (
@@ -73,8 +77,19 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 UNKNOWN_REPOSITORY = ("This repository isn't in EvidenceLoop any more. "
                       "Analyse it again from the home page.")
 
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """The public demo analyses its pinned repositories in the background at startup (only the
+    ones not analysed yet), so the server answers health checks at once."""
+    if demo.demo_enabled():
+        demo.start_seeding()
+    yield
+
+
 app = FastAPI(title="EvidenceLoop", version="2.0.0",
-              description="Evidence-backed repository intelligence")
+              description="Evidence-backed repository intelligence", lifespan=lifespan)
 DEV_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}  # `npm run dev` (Vite)
 
 app.add_middleware(
@@ -119,6 +134,7 @@ MAX_BODY_BYTES = 1024 * 1024  # JSON requests are a few hundred bytes; uploads h
 UPLOAD_PATH = "/api/analyze/upload"
 FOLDER_UPLOAD_PATH = "/api/analyze/folder"
 UPLOAD_PATHS = {UPLOAD_PATH, FOLDER_UPLOAD_PATH}
+HEALTH_PATH = "/api/health"
 
 
 def _inline_script_hashes(index: Path) -> list[str]:
@@ -201,7 +217,9 @@ async def local_requests_only(request: Request, call_next):
     Tools that aren't browsers (curl, scripts) send neither header and are unaffected.
     """
     host = request.headers.get("host", "")
-    if _hostname(host) not in allowed_hosts():
+    # A platform's health check may use an internal address; health holds nothing private.
+    health_check = request.method in SAFE_METHODS and request.url.path == HEALTH_PATH
+    if _hostname(host) not in allowed_hosts() and not health_check:
         return JSONResponse({"detail": "Unknown host name."}, status_code=421)
     origin = request.headers.get("origin")
     dev = origin in DEV_ORIGINS
@@ -305,7 +323,7 @@ def _pregenerate_explanations(snapshot_id: str) -> None:
     """With an API key, explain the most important files in the background so the first
     clicks are instant. Without one, do nothing."""
     provider = explain.current_provider()
-    if provider is not None:
+    if provider is not None and not demo.demo_enabled():  # the demo's budget is for clicks
         threading.Thread(target=explain.pregenerate_all, args=(snapshot_id, provider),
                          daemon=True).start()
 
@@ -353,11 +371,32 @@ PRIVATE_RECONNECT = ("This repository is private. Sign out, then sign in with Gi
                      "“Include private repositories” ticked.")
 
 
+def _demo_rate_limit(http: Request) -> None:
+    """The public demo: at most DEMO_ANALYSES_PER_HOUR analyses per visitor's IP an hour."""
+    if not demo.demo_enabled():
+        return
+    ip = demo.client_ip(http.client.host if http.client else None,
+                        http.headers.get("x-forwarded-for"), http.headers)
+    wait = demo.analyses.allow(ip)
+    if wait is not None:
+        minutes = max(1, round(wait / 60))
+        raise HTTPException(429, f"The public demo allows {demo.DEMO_ANALYSES_PER_HOUR} "
+                                 f"analyses an hour from one address. Try again in about "
+                                 f"{minutes} minute{'s' if minutes != 1 else ''}, or run "
+                                 "EvidenceLoop locally.",
+                            headers={"Retry-After": str(int(wait) + 1)})
+
+
 @app.post("/api/analyze")
 def analyze(request: AnalyzeRequest, http: Request) -> dict:
+    in_demo = demo.demo_enabled()
+    if in_demo and request.scope and request.scope.strip() == "*":
+        raise HTTPException(403, demo.SCOPE_ALL_OFF)
     if request.snapshot_id:
         _require_snapshot(request.snapshot_id)
         snapshot_id = request.snapshot_id
+        _check_capacity()
+        _demo_rate_limit(http)
         # An explicit re-run: analyse again even though a report exists.
         job = _start(snapshot_id,
                      lambda _plan: {"snapshot_id": snapshot_id, "reanalyze": True})
@@ -373,6 +412,7 @@ def analyze(request: AnalyzeRequest, http: Request) -> dict:
         except IngestionError:
             pass  # the job reports the error, so the page shows one message either way
         scope = request.scope
+        max_files = demo.DEMO_MAX_SOURCE_FILES if in_demo else None
         # Signed in with GitHub: the user's token (their rate limit, their private repositories).
         session = auth.session_for(http)
         user_id = session["user_id"] if session else None
@@ -384,10 +424,13 @@ def analyze(request: AnalyzeRequest, http: Request) -> dict:
         def ingest(on_plan):
             try:
                 return ingest_github_repository(url, scope=scope, on_plan=on_plan,
-                                                token=token, user_id=user_id)
+                                                token=token, user_id=user_id,
+                                                max_files=max_files)
             except PrivateRepository as exc:
                 raise IngestionError(private_advice or str(exc)) from exc
 
+        _check_capacity()
+        _demo_rate_limit(http)
         job = _start(url, ingest)
     else:
         raise HTTPException(422, "Give a GitHub URL (or owner/repo) to analyze.")
@@ -400,6 +443,11 @@ def _upload_dir() -> Path:
     return folder
 
 
+def _no_uploads_in_demo() -> None:
+    if demo.demo_enabled():
+        raise HTTPException(403, demo.UPLOADS_OFF)
+
+
 def _too_large() -> HTTPException:
     limit = MAX_UPLOAD_BYTES // (1024 * 1024)
     return HTTPException(413, f"The upload is larger than {limit:,} MB.")
@@ -409,6 +457,7 @@ def _too_large() -> HTTPException:
 async def analyze_upload(file: Annotated[UploadFile, File()]) -> dict:
     """A ZIP, streamed to a temp file (never held in memory); only eligible entries are
     extracted."""
+    _no_uploads_in_demo()
     _check_capacity()  # before reading the upload
     name = PurePosixPath(file.filename or "upload.zip").stem or "upload"
     handle, temp_name = tempfile.mkstemp(suffix=".zip", dir=_upload_dir())
@@ -439,6 +488,7 @@ async def analyze_folder(request: Request) -> dict:
     """A folder from the browser: `path` fields (relative paths) each followed by its `file`.
     The browser already left out what isn't analysed; the server checks every path and file
     again with the same rules before writing anything."""
+    _no_uploads_in_demo()
     _check_capacity()
     form = await request.form(max_files=config.HARD_MAX_SOURCE_FILES,
                               max_fields=config.HARD_MAX_SOURCE_FILES + 10)
@@ -484,10 +534,14 @@ async def analyze_folder(request: Request) -> dict:
 def ingest_config() -> dict:
     """The rules for what is analysed (so a folder upload is filtered in the browser the same
     way) and the limits."""
+    in_demo = demo.demo_enabled()
+    files = min(config.MAX_SOURCE_FILES, demo.DEMO_MAX_SOURCE_FILES) if in_demo \
+        else config.MAX_SOURCE_FILES
     return {
         "rules": source_rules(),
-        "limits": {"source_files": config.MAX_SOURCE_FILES, "source_bytes": config.MAX_SOURCE_BYTES,
-                   "upload_bytes": MAX_UPLOAD_BYTES},
+        "limits": {"source_files": files, "source_bytes": config.MAX_SOURCE_BYTES,
+                   "upload_bytes": 0 if in_demo else MAX_UPLOAD_BYTES},
+        "demo": in_demo,
     }
 
 
@@ -503,9 +557,36 @@ def job_status(job_id: str) -> dict:
 # --------------------------------------------------------------------------- repositories
 
 
-@app.get("/api/health")
+@lru_cache(maxsize=1)
+def _git_sha_from_checkout() -> str | None:
+    root = Path(__file__).resolve().parents[1]
+    try:
+        found = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+                               text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = found.stdout.strip()
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def git_sha() -> str | None:
+    """The commit this server runs: EL_GIT_SHA (set by the Docker build), Render's
+    RENDER_GIT_COMMIT, or the checkout's HEAD."""
+    for name in ("EL_GIT_SHA", "RENDER_GIT_COMMIT"):
+        value = os.environ.get(name, "").strip()
+        if value and value != "unknown":
+            return value
+    return _git_sha_from_checkout()
+
+
+@app.get(HEALTH_PATH)
 def health() -> dict:
-    return {"status": "healthy", "version": app.version}
+    """For uptime checks and the demo banner: version, commit, whether AI is on (and why not),
+    and in the public demo the budget left today. Never includes a key."""
+    available, reason = ai_status()
+    return {"status": "healthy", "version": app.version, "git_sha": git_sha(),
+            "ai": {"available": available, "reason": reason or None},
+            "demo": demo.state()}
 
 
 def _utc_iso(value: str | None) -> str | None:
@@ -560,7 +641,9 @@ class RemoveRequest(BaseModel):
 def remove_repo(request: RemoveRequest) -> dict:
     """Delete a repository's analysis from this computer: its rows (report, files, symbols,
     explanations, questions, send log) and its extracted files. Nothing on GitHub changes. A
-    POST, so other sites can't send it."""
+    POST, so other sites can't send it. Off in the public demo."""
+    if demo.demo_enabled():
+        raise HTTPException(403, demo.REMOVE_OFF)
     _require_snapshot(request.snapshot)
     with _lock:
         running = any(j.snapshot_id == request.snapshot and j.stage not in {"done", "error"}
@@ -721,6 +804,11 @@ def _no_ai() -> dict:
     return {"available": False, "reason": ai_status()[1]}
 
 
+def _budget_spent() -> dict:
+    """The demo's daily budget can't cover this explanation (only the demo has a limit here)."""
+    return {"available": False, "reason": demo.budget_spent_message()}
+
+
 def _file_facts(snapshot: str, path: str) -> dict | None:
     try:
         return explain.file_facts_for(snapshot, path)
@@ -764,6 +852,8 @@ def write_explanation(request: ExplainRequest) -> dict:
                                      refresh=request.refresh)
     except ExplainError as exc:
         return {"available": True, "status": "unavailable", "reason": str(exc)}
+    except BudgetExceeded:
+        return _budget_spent()
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"available": True, "status": "ready", "explanation": found,
@@ -802,6 +892,8 @@ def write_function_explanation(request: FunctionExplainRequest) -> dict:
                                         refresh=request.refresh)
     except ExplainError as exc:
         return {"available": True, "status": "unavailable", "reason": str(exc)}
+    except BudgetExceeded:
+        return _budget_spent()
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"available": True, "status": card["ai"]["status"], "card": card}

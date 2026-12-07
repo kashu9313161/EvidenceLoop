@@ -12,6 +12,7 @@ import importlib.util
 import os
 from functools import lru_cache
 
+from core import demo
 from intelligence.providers.base import Completion, Provider, ProviderError
 
 DEFAULT_MODELS = {"anthropic": "claude-haiku-5-5", "gemini": "gemini-3.5-flash-lite"}
@@ -47,6 +48,8 @@ def chosen_provider() -> tuple[str | None, str]:
         return None, "Set GEMINI_API_KEY or ANTHROPIC_API_KEY to add AI-written explanations."
     if name == "anthropic" and importlib.util.find_spec("anthropic") is None:
         return None, "Install the Anthropic SDK (pip install anthropic) to add AI explanations."
+    if demo.demo_enabled() and demo.ledger.exhausted():
+        return None, demo.budget_spent_message()
     return name, ""
 
 

@@ -44,7 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from core import config
+from core import config, demo
 from storage.database import get_connection, initialize_database
 
 SESSION_COOKIE = "el_session"
@@ -80,6 +80,9 @@ router = APIRouter(prefix="/api/auth")
 
 
 def auth_enabled() -> bool:
+    """AUTH_ENABLED turns sign-in on; the public demo (EL_DEMO) keeps it off."""
+    if demo.demo_enabled():
+        return False
     return os.environ.get("AUTH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -271,7 +274,8 @@ def csrf_ok(request: Request, session: dict) -> bool:
 
 def me_payload(request: Request) -> dict:
     if not auth_enabled():
-        return {"auth_enabled": False, "github_enabled": False, "user": None, "csrf": None}
+        return {"auth_enabled": False, "github_enabled": False, "user": None, "csrf": None,
+                "demo": demo.demo_enabled()}
     session = session_for(request)
     user = None
     if session:
@@ -286,7 +290,7 @@ def me_payload(request: Request) -> dict:
             "private_repos": can_read_private(session), "settings": settings,
         }
     return {"auth_enabled": True, "github_enabled": github_configured(), "user": user,
-            "csrf": session["csrf_token"] if session else None}
+            "csrf": session["csrf_token"] if session else None, "demo": False}
 
 
 def _signin_redirect(error: str, return_to: str = "/") -> RedirectResponse:

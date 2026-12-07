@@ -89,7 +89,7 @@ def test_with_sign_in_off_nothing_changes(isolated_storage, monkeypatch):
     monkeypatch.delenv("AUTH_ENABLED", raising=False)
     client = TestClient(api_main.app, base_url="http://127.0.0.1:8000")
     assert client.get("/api/me").json() == {"auth_enabled": False, "github_enabled": False,
-                                             "user": None, "csrf": None}
+                                             "user": None, "csrf": None, "demo": False}
     assert client.get("/api/auth/github/start", follow_redirects=False).status_code == 404
     assert client.post("/api/auth/magic", json={"email": "a@b.co"}).status_code == 404
     assert client.get("/api/repos").status_code == 200

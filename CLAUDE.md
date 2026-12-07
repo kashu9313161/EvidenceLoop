@@ -45,6 +45,15 @@ re-checks every configuration's claims after the fact; `run.py` estimates cost a
 `--max-usd` through a `Budget` subclass, resumes by `--run-id` and writes `results/<run_id>.json` / `.results.md` /
 `.grader_check.md`. Never run it against a real model without asking the user first; its tests use `FakeProvider`.
 
+Docker: `Dockerfile` (a Node stage builds `web/dist`; the app runs from its source tree as an unprivileged user,
+`docker/entrypoint.py` hands `data/` to it and drops root), `docker-compose.yml`, `render.yaml`; CI builds the image and
+checks `/api/health`. Public demo mode (`EL_DEMO=1`, `core/demo.py`): seeds the benchmark snapshots at startup, limits
+new analyses (500 source files via `ingest_github_repository(max_files=)`, 3 an hour per IP, no scope `*`, no uploads),
+turns Remove and sign-in off, and shares one daily AI budget (`EL_DEMO_DAILY_USD`) through `DemoBudget` in
+`budget.py` (`Budget.from_env()` and `Budget.unlimited()` return it in demo mode; `chosen_provider` turns AI off once it
+is spent). `/api/health` reports version, git SHA, AI and demo state. Tests: `tests/test_demo.py`; `conftest.py` clears
+`EL_DEMO` and the demo's counters for every test.
+
 When the report's shape changes, bump `REPORT_VERSION` in `report.py` so stored reports are rebuilt, and keep
 `web/src/api.ts` types in step with it.
 

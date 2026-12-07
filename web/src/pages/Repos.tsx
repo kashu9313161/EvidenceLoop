@@ -4,6 +4,7 @@ import type { RepoSummary } from '../api'
 import { NavBar } from '../components/NavBar'
 import { FullRow } from '../components/RepoRows'
 import { matches, PAGE_SIZE, pageOf, type RepoSort, repoLabel, sortRepos } from '../repoList'
+import { useMe } from '../me'
 import { removeRepo, useRepos } from '../repos'
 import { plural } from '../util'
 
@@ -75,6 +76,7 @@ export function Repos() {
   const [sort, setSort] = useState<RepoSort>('recent')
   const [page, setPage] = useState(1)
   const [removing, setRemoving] = useState<RepoSummary | null>(null)
+  const me = useMe()
   const [notice, setNotice] = useState<string | null>(null)
   const listTop = useRef<HTMLDivElement | null>(null)
 
@@ -128,7 +130,7 @@ export function Repos() {
         ) : (
           <section className="repos" aria-label="Analysed repositories">
             {view.items.map((repo) => (
-              <FullRow key={repo.snapshot_id} repo={repo} onRemove={setRemoving} />
+              <FullRow key={repo.snapshot_id} repo={repo} onRemove={me?.demo ? undefined : setRemoving} />
             ))}
           </section>
         )}
