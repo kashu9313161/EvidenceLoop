@@ -246,7 +246,9 @@ def _merge(candidates: list[_Candidate]) -> list[_Candidate]:
 
 
 def build_evidence(snapshot_id: str, question: str, report: dict, files: SnapshotFiles,
-                   limit: int | None = None) -> list[EvidenceItem]:
+                   limit: int | None = None, graph: bool = True) -> list[EvidenceItem]:
+    """The evidence package. graph=False (a benchmark switch) leaves out the graph neighbours and
+    related issues but keeps exactly the same code items, so the two differ only in that context."""
     limit = limit or max_items()
     terms = keywords(question)
     if not terms:
@@ -278,6 +280,8 @@ def build_evidence(snapshot_id: str, question: str, report: dict, files: Snapsho
             items.append(item)
             per_file[cand.path] = per_file.get(cand.path, 0) + 1
 
+    if not graph:
+        return items
     chosen = list(dict.fromkeys(i.path for i in items))[:3]
     for edge in _neighbour_edges(report, chosen)[:MAX_GRAPH_ITEMS]:
         if len(items) >= limit:

@@ -4,6 +4,7 @@ recorded (purpose, model, the exact prompt, its hash, tokens and cost)."""
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -22,6 +23,7 @@ class Send:
     output_tokens: int = 0
     cost_usd: float | None = None
     error: str | None = None
+    latency_ms: float | None = None
     sent_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
 
     @property
@@ -41,13 +43,16 @@ class Metered:
         """Raises BudgetExceeded (nothing sent) or ProviderError (logged)."""
         self.budget.check(provider.model, len(system) + len(prompt), max_tokens)
         send = Send(purpose, provider.name, provider.model, f"{system}\n\n{prompt}")
+        started = time.perf_counter()
         try:
             completion = provider.complete(system, [{"role": "user", "content": prompt}], schema,
                                            max_tokens)
         except ProviderError as exc:
             send.error = str(exc)
+            send.latency_ms = (time.perf_counter() - started) * 1000
             self.sends.append(send)
             raise
+        send.latency_ms = (time.perf_counter() - started) * 1000
         send.input_tokens, send.output_tokens = completion.input_tokens, completion.output_tokens
         send.cost_usd = self.budget.record(provider.model, completion.input_tokens,
                                            completion.output_tokens)
@@ -62,9 +67,10 @@ def record_sends(snapshot_id: str, ask_id: str | None, sends: list[Send]) -> Non
     with get_connection() as connection:
         connection.executemany(
             "INSERT INTO provider_sends (snapshot_id, ask_id, purpose, provider, model, sent_at, "
-            "prompt_sha256, prompt_chars, prompt, input_tokens, output_tokens, cost_usd, error) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "prompt_sha256, prompt_chars, prompt, input_tokens, output_tokens, cost_usd, error, "
+            "latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(snapshot_id, ask_id, s.purpose, s.provider, s.model, s.sent_at, s.prompt_sha256,
-              len(s.prompt), s.prompt, s.input_tokens, s.output_tokens, s.cost_usd, s.error)
+              len(s.prompt), s.prompt, s.input_tokens, s.output_tokens, s.cost_usd, s.error,
+              s.latency_ms)
              for s in sends],
         )

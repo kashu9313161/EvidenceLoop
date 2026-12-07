@@ -339,7 +339,9 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 # EXISTS leaves an existing table alone, so these are added on start-up when missing.
 ADDED_COLUMNS = [("asks", "meta", "TEXT NOT NULL DEFAULT '{}'"), ("snapshots", "scope", "TEXT"),
                  # A private repository's snapshot belongs to the user who analysed it.
-                 ("snapshots", "owner_user_id", "TEXT")]
+                 ("snapshots", "owner_user_id", "TEXT"),
+                 # How long each provider call took (the benchmark reports p50/p95).
+                 ("provider_sends", "latency_ms", "REAL")]
 
 
 def initialize_database() -> None:
