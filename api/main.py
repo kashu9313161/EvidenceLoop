@@ -43,7 +43,7 @@ from ingestion.service import (
     ingest_folder,
     ingest_github_repository,
     ingest_zip_path,
-    parse_github_url,
+    parse_github_reference,
 )
 from intelligence.ask import AskError, answer_lookup, load_asks
 from intelligence.ask import ask as run_ask
@@ -366,8 +366,10 @@ def analyze(request: AnalyzeRequest, http: Request) -> dict:
         if not url.startswith("http"):
             url = f"https://github.com/{url.removeprefix('github.com/')}"
         try:
-            owner, name = parse_github_url(url)
+            owner, name, commit = parse_github_reference(url)
             url = f"https://github.com/{owner}/{name}"  # what the progress box names
+            if commit:  # a pinned commit stays pinned
+                url += f"/commit/{commit}"
         except IngestionError:
             pass  # the job reports the error, so the page shows one message either way
         scope = request.scope

@@ -14,6 +14,7 @@ from ingestion.service import (
     atomic_extract_archive,
     ingest_github_repository,
     ingest_zip_file,
+    parse_github_reference,
     parse_github_url,
     safe_extract_archive,
     safe_relative_path,
@@ -98,6 +99,59 @@ def test_links_copied_from_github_name_the_repository(url):
 def test_reject_invalid_github_urls(url):
     with pytest.raises(IngestionError):
         parse_github_url(url)
+
+
+PINNED_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}/",
+        f"https://github.com/psf/requests/tree/{PINNED_SHA}",
+        f"https://github.com/psf/requests/tree/{PINNED_SHA}/src/requests",
+        f"https://github.com/psf/requests/blob/{PINNED_SHA}/README.md",
+    ],
+)
+def test_a_url_can_pin_a_commit(url):
+    assert parse_github_reference(url) == ("psf", "requests", PINNED_SHA)
+    assert parse_github_url(url) == ("psf", "requests")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/psf/requests",
+        "https://github.com/psf/requests/tree/main/src/requests",
+        "https://github.com/psf/requests/tree/0123456",  # a short SHA could be a branch name
+        f"https://github.com/psf/requests/commits/{PINNED_SHA}",
+    ],
+)
+def test_other_links_take_the_default_branch(url):
+    assert parse_github_reference(url) == ("psf", "requests", None)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/psf/requests/commit/0123456",  # short
+        f"https://github.com/psf/requests/commit/{PINNED_SHA.upper()}",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}0",  # 41 characters
+        f"https://github.com/psf/requests/commit/{PINNED_SHA[:-1]}g",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}.patch",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}/src",
+        "https://github.com/psf/requests/commit/%30" + PINNED_SHA[1:],  # percent-encoded
+        "https://github.com/psf/requests/commit",
+        "https://github.com/psf/requests/commit/main",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}?diff=split",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}#diff-1",
+        f"https://github.com/psf/requests/commit/{PINNED_SHA}/../../other",
+    ],
+)
+def test_a_malformed_commit_link_is_refused(url):
+    with pytest.raises(IngestionError):
+        parse_github_reference(url)
 
 
 # ---------------------------------------------------------------------------
@@ -422,9 +476,18 @@ def github_transport(
     content_length: str | None = None,
     tree: list[dict] | None = None,
     raw: dict[str, bytes] | None = None,
+    tip: str | None = None,
+    compare: dict[str, str] | None = None,
 ) -> httpx.MockTransport:
-    """A fake api.github.com (repo, commit, tree, zipball) and raw.githubusercontent.com."""
+    """A fake api.github.com (repo, commit, compare, tree, zipball) and raw.githubusercontent.com.
+
+    `sha` is the commit whose files are served; the default branch points at `tip` (default:
+    `sha`). `compare` maps other commits to the status GitHub's compare API gives for
+    `tip...commit` ("behind" when the branch contains the commit); any other commit is unknown.
+    """
     listing = tree if tree is not None else tree_of(archive)
+    head = tip or sha
+    known = compare or {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -448,7 +511,16 @@ def github_transport(
             )
 
         if path == "/repos/owner/repo/commits/main":
-            return httpx.Response(200, json={"sha": sha})
+            return httpx.Response(200, json={"sha": head})
+
+        if path.startswith(f"/repos/owner/repo/compare/{head}..."):
+            other = path.rsplit("...", 1)[1]
+            if other not in known:
+                return httpx.Response(404)
+            status_of = known[other]
+            base = other if status_of == "behind" else head
+            return httpx.Response(200, json={"status": status_of,
+                                             "merge_base_commit": {"sha": base}})
 
         if path == f"/repos/owner/repo/zipball/{sha}":
             headers = {"Content-Length": content_length} if content_length else {}
@@ -478,6 +550,57 @@ def test_the_preflight_rejects_a_private_repo():
 def test_the_preflight_rejects_an_invalid_sha():
     with pytest.raises(IngestionError, match="valid commit SHA"):
         resolve(github_transport(b"", sha="../x"))
+
+
+OLD_SHA = "c" * 40   # a commit in the default branch's history, no longer its tip
+FORK_SHA = "d" * 40  # a commit GitHub knows only from a fork
+
+
+def resolve_pinned(transport, commit):
+    with preflight.open_client(transport) as client:
+        return preflight.resolve_commit(client, "owner", "repo", commit=commit)
+
+
+def test_the_preflight_confirms_a_pinned_commit_is_in_the_history():
+    transport = github_transport(b"", compare={OLD_SHA: "behind"})
+    _, sha = resolve_pinned(transport, OLD_SHA)
+    assert sha == OLD_SHA
+
+
+def test_the_preflight_pins_the_tip_without_comparing():
+    requested: list[str] = []
+    fake = github_transport(b"")
+
+    def counting(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        return fake.handle_request(request)
+
+    _, sha = resolve_pinned(httpx.MockTransport(counting), COMMIT_SHA)
+    assert sha == COMMIT_SHA
+    assert requested == ["/repos/owner/repo", "/repos/owner/repo/commits/main"]
+
+
+def test_the_preflight_rejects_a_commit_unknown_to_the_repo():
+    with pytest.raises(IngestionError, match="not found in owner/repo"):
+        resolve_pinned(github_transport(b"", compare={OLD_SHA: "behind"}), "e" * 40)
+
+
+@pytest.mark.parametrize("status", ["diverged", "ahead"])
+def test_the_preflight_rejects_a_commit_outside_the_default_branch(status):
+    # GitHub serves a fork's commits under the parent's name: a fork's commit must not become
+    # the parent's snapshot.
+    with pytest.raises(IngestionError, match="not in the history"):
+        resolve_pinned(github_transport(b"", compare={FORK_SHA: status}), FORK_SHA)
+
+
+@pytest.mark.parametrize("commit", ["abc1234", COMMIT_SHA.upper(), COMMIT_SHA + "a",
+                                    f"{COMMIT_SHA[:39]}/", "../" + COMMIT_SHA[3:], ""])
+def test_the_preflight_rejects_a_malformed_pinned_sha_before_asking_github(commit):
+    def offline(request):
+        pytest.fail(f"requested {request.url}")
+
+    with pytest.raises(IngestionError, match="40-character SHA"):
+        resolve_pinned(httpx.MockTransport(offline), commit)
 
 
 @pytest.mark.parametrize(("status", "message"), [
@@ -574,6 +697,64 @@ def test_ingest_github_repository_end_to_end(isolated_storage):
     assert again["already_downloaded"] is True
     # The commit is already stored: no archive download, just the two lookups.
     assert requested == ["/repos/owner/repo", "/repos/owner/repo/commits/main"]
+
+
+def test_a_pinned_url_ingests_that_exact_commit(isolated_storage):
+    archive = make_zip({"owner-repo-old/src/app.py": b"print('old')"})
+    # The files are served at OLD_SHA only; the default branch has moved on to COMMIT_SHA.
+    pinned = github_transport(archive, sha=OLD_SHA, tip=COMMIT_SHA,
+                              compare={OLD_SHA: "behind"})
+
+    result = ingest_github_repository(f"https://github.com/owner/repo/commit/{OLD_SHA}",
+                                      transport=pinned)
+
+    snapshot_id = f"github:owner/repo@{OLD_SHA}"
+    assert result["snapshot_id"] == snapshot_id
+    assert result["commit_sha"] == OLD_SHA
+    assert result["already_downloaded"] is False
+    assert get_snapshot(snapshot_id)["commit_sha"] == OLD_SHA
+    assert get_snapshot(snapshot_id)["archive_sha256"] == fetch.manifest_digest(
+        {"src/app.py": (12, service.sha256_bytes(b"print('old')"))})
+
+    # Back when OLD_SHA was the tip, the default-branch path made the same snapshot.
+    as_tip = ingest_github_repository("https://github.com/owner/repo",
+                                      transport=github_transport(archive, sha=OLD_SHA))
+    assert as_tip["snapshot_id"] == snapshot_id
+    assert as_tip["already_downloaded"] is True
+
+    # The `commit` argument (the CLI's --commit) is the same pin.
+    by_argument = ingest_github_repository("https://github.com/owner/repo", transport=pinned,
+                                           commit=OLD_SHA)
+    assert by_argument["snapshot_id"] == snapshot_id
+
+
+def test_a_pinned_ingest_refuses_conflicting_commits(isolated_storage):
+    with pytest.raises(IngestionError, match="but"):
+        ingest_github_repository(f"https://github.com/owner/repo/commit/{OLD_SHA}",
+                                 transport=github_transport(b""), commit=COMMIT_SHA)
+
+
+@pytest.mark.parametrize("commit", ["abc1234", OLD_SHA.upper(), OLD_SHA + "0"])
+def test_a_pinned_ingest_refuses_a_malformed_sha(isolated_storage, commit):
+    def offline(request):
+        pytest.fail(f"requested {request.url}")
+
+    with pytest.raises(IngestionError, match="40-character SHA"):
+        ingest_github_repository("https://github.com/owner/repo",
+                                 transport=httpx.MockTransport(offline), commit=commit)
+    with pytest.raises(IngestionError, match="40-character SHA"):
+        ingest_github_repository(f"https://github.com/owner/repo/commit/{commit}",
+                                 transport=httpx.MockTransport(offline))
+
+
+def test_a_pinned_ingest_refuses_a_sha_unknown_to_the_repo(isolated_storage):
+    unknown = "e" * 40
+    archive = make_zip({"owner-repo-x/app.py": b"ok"})
+    with pytest.raises(IngestionError, match="not found in owner/repo"):
+        ingest_github_repository(f"https://github.com/owner/repo/commit/{unknown}",
+                                 transport=github_transport(archive, compare={OLD_SHA: "behind"}))
+    assert get_snapshot(f"github:owner/repo@{unknown}") is None
+    assert not (isolated_storage / "repositories" / "owner_repo" / unknown).exists()
 
 
 def test_ingest_zip_file_end_to_end(isolated_storage):
