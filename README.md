@@ -22,18 +22,22 @@
 ## Architecture
 
 ```mermaid
-flowchart LR
-    A[GitHub URL, ZIP or folder] --> B[Ingestion<br/>preflight, then fetch only source]
-    B --> C[Parse<br/>syntax trees, imports, calls,<br/>full-text index]
-    C --> D[Report and graph<br/>roles, areas, issues with evidence]
-    D --> W[Workspace<br/>Overview · Map · Issues · Files]
-    D --> R
-    subgraph Ask
-        R[Retrieval<br/>lookups from the index, or an<br/>evidence package for open questions] --> M[Answer<br/>claims that cite evidence ids]
-        M --> V[Verification<br/>id, path, line range, text hash]
-        V --> E[Evaluator<br/>LLM judge or Jev:<br/>support, contradiction, sufficiency]
+flowchart TB
+    subgraph Analysis
+        direction LR
+        A[GitHub URL,<br/>ZIP or folder] --> B[Ingestion<br/>preflight, then<br/>fetch only source]
+        B --> C[Parse<br/>syntax trees, imports,<br/>calls, full-text index]
+        C --> D[Report and graph<br/>roles, areas,<br/>issues with evidence]
     end
-    E --> W
+    subgraph Ask
+        direction LR
+        R[Retrieval<br/>lookups from the index,<br/>or an evidence package] --> M[Answer<br/>claims that cite<br/>evidence ids]
+        M --> V[Verification<br/>id, path, line range,<br/>text hash]
+        V --> E[Evaluator<br/>LLM judge or Jev]
+    end
+    Analysis --> Ask
+    Analysis --> W[Workspace: Overview · Map · Issues · Files · Ask]
+    Ask --> W
 ```
 
 1. **Ingestion** asks GitHub for the commit and the whole file tree, classifies every path, and downloads only the source files it chose (`ingestion/`).
