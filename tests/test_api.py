@@ -102,6 +102,19 @@ def test_a_link_inside_a_repository_is_named_by_owner_and_repo(client, monkeypat
     assert seen == ["https://github.com/pallets/flask"]
 
 
+def test_a_pinned_commit_link_stays_pinned(client, monkeypatch):
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    seen = []
+    monkeypatch.setattr(api_main, "ingest_github_repository",
+                        lambda url, **_: seen.append(url) or (_ for _ in ()).throw(
+                            api_main.IngestionError("offline")))
+    job = client.post("/api/analyze",
+                      json={"url": f"github.com/pallets/flask/blob/{sha}/src/app.py"}).json()
+    assert job["source"] == f"https://github.com/pallets/flask/commit/{sha}"
+    wait_for(client, job["id"])
+    assert seen == [f"https://github.com/pallets/flask/commit/{sha}"]
+
+
 # ---------------------------------------------------------------------------- local only
 
 
