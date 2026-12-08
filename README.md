@@ -1,145 +1,127 @@
 # EvidenceLoop
 
-**Understand a codebase before you change it.**
+**Paste a GitHub repository and get a map of how its files connect, a plain-English overview, ranked issues with the exact lines as proof, and answers whose every citation is checked against the code. Nothing from the repository is ever run.**
 
-Paste a GitHub repository (or drop a ZIP). EvidenceLoop reads every file, maps how they connect, explains the
-project in plain English, and points out what needs fixing, with the exact lines as proof. Nothing from the
-repository is ever run.
+| | |
+|---|---|
+| ![Overview: a one-sentence summary of itsdangerous, key numbers, how the code is organised and a preview of the map](docs/images/overview.png) | ![Map: the itsdangerous dependency graph with the files that import exc.py traced in yellow](docs/images/map.png) |
+| **Overview.** What the project is, how it's organised, what to fix first. | **Map.** Every file and import. Hover to trace, click for details. |
+| ![Issues: an import cycle between 9 fastapi files, why it matters, what to do and the import lines in each file](docs/images/issues.png) | ![Ask: "what calls derive_key" answered with three claims, each marked verified and citing the line](docs/images/ask.png) |
+| **Issues with evidence.** Ranked by reach, each with the lines that prove it. | **Ask with verified claims.** Each claim cites code; each citation is checked. |
 
-- **Overview:** what the project is, how it's organised, where it starts, what to fix first, with a small
-  preview of the map that opens the full one.
-- **Map:** an Obsidian-style graph of every file and import. Hover to trace, click for details, and see everything a
-  change would reach.
-- **Issues:** import cycles, overly complex functions, silenced errors, untested hubs, undeclared or unpinned
-  dependencies and more, ranked by how far each one spreads.
-- **Files:** the code with each file's role, description, functions and complexity.
-- **What is this file?** With a Google Gemini or Anthropic API key, each file also gets a short AI-written paragraph on what it does
-  and what it contributes, plus the functions to read first (each checked against the real code).
-- **Search and ask:** one box at the top right (Ctrl K) finds files, functions and text as you type, and answers
-  lookups ("where is load_data", "what calls main", "which files use pandas") in place from the index, with no AI.
-  Anything else goes to the **AI chat** (the button at the bottom right; drag it anywhere): open questions ("how is the model
-  trained?") are answered with claims that each cite code; every citation is checked and each claim is marked
-  verified, not enough evidence, or rejected. "Show in map" lights up the cited files. Past questions are kept
-  per repository.
+<sub>Screenshots of the running app at 1440px: pallets/itsdangerous at `672971d` (Overview, Map, Ask) and fastapi/fastapi at `05e6df7` (Issues). The Ask example is a lookup, answered from the index with AI turned off.</sub>
+
+## What it does
+
+- **Understand an unfamiliar repository in minutes.** A one-sentence summary, how the code is organised, where it starts and which files matter most, all from one pasted URL.
+- **See what a change would break.** An interactive map of every file and import; one click lights up everything that depends on a file.
+- **Know what to fix first.** Import cycles, functions too complex to follow, swallowed errors, untested hubs, undeclared or unpinned dependencies and more, ranked by how far each one spreads, each shown with the exact lines.
+- **Ask questions and trust the answers.** Lookups ("what calls derive_key") are answered from the index with no AI. Open questions get claims that each cite code; a claim is marked verified only if its citations are real and unchanged and an evaluator agrees the code supports it.
+- **Analyse big or messy repositories safely.** It decides what to read before downloading anything, skips datasets, model weights and virtual environments, works at a pinned commit, and never runs the repository's code.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Analysis
+        direction LR
+        A[GitHub URL,<br/>ZIP or folder] --> B[Ingestion<br/>preflight, then<br/>fetch only source]
+        B --> C[Parse<br/>syntax trees, imports,<br/>calls, full-text index]
+        C --> D[Report and graph<br/>roles, areas,<br/>issues with evidence]
+    end
+    subgraph Ask
+        direction LR
+        R[Retrieval<br/>lookups from the index,<br/>or an evidence package] --> M[Answer<br/>claims that cite<br/>evidence ids]
+        M --> V[Verification<br/>id, path, line range,<br/>text hash]
+        V --> E[Evaluator<br/>LLM judge or Jev]
+    end
+    Analysis --> Ask
+    Analysis --> W[Workspace: Overview · Map · Issues · Files · Ask]
+    Ask --> W
+```
+
+1. **Ingestion** asks GitHub for the commit and the whole file tree, classifies every path, and downloads only the source files it chose (`ingestion/`).
+2. **Parse** reads each file into symbols, imports, calls and a full-text index: Python through its syntax tree, JS/TS through its imports and exports (`analysis/pipeline.py`).
+3. **Report and graph** resolve imports into a file graph and turn the facts into roles, areas, flows and rule-based issues, each with the lines that prove it (`analysis/understanding/`).
+4. **Ask** answers lookups straight from the index. For open questions it builds a capped, secret-redacted package of numbered code excerpts, and the answering model must cite them (`retrieval/`, `intelligence/ask.py`).
+5. **Verification** rejects any claim whose citation doesn't exist or no longer matches the file, then an evaluator scores the rest; only claims that pass both are shown as verified (`verification/`, `intelligence/evaluators/`).
+
+## Results
+
+> **Pending: runs after the labelled ground truth is complete.** No numbers are shown until the human labels for Gate A and the review of the benchmark questions are finished.
+
+**Gate A: does the evaluator agree with a human?** 50 hand-labelled claim and evidence pairs ([`evaluation/gate_a/`](evaluation/gate_a/); decision record in [docs/decisions/gate-a.md](docs/decisions/gate-a.md)).
+
+| Evaluator | Accuracy | False "verified" rate | Cost per claim | Latency |
+|---|---|---|---|---|
+| LLM judge | pending | pending | pending | pending |
+| Jev 1.13 | pending | pending | pending | pending |
+| Jev 1.14 | pending | pending | pending | pending |
+
+**Benchmark: does Ask beat a plain LLM?** 45 questions over 3 pinned repositories ([`evaluation/benchmark/`](evaluation/benchmark/)).
+
+| Configuration | Fact coverage | Citation precision | Unsupported-claim rate | Cost per question |
+|---|---|---|---|---|
+| A0: plain LLM with the repository text | pending | pending | pending | pending |
+| A: Ask retrieval, no graph | pending | pending | pending | pending |
+| B: full evidence package | pending | pending | pending | pending |
+| C: B plus verification | pending | pending | pending | pending |
+
+## What failed and what I changed
+
+- **Big repositories never got past the download.** Every GitHub repository came down as one zipball, capped at 100 MB and 5,000 files, and the cap counted everything: datasets, model weights, committed virtual environments. (EvidenceLoop's own first commit included its `.venv`, 14,169 files.) Now a preflight lists the tree first, skips those paths at any depth, and fetches only the source: a zipball when the whole repository is under 100 MB, otherwise a hardened sparse `git` checkout, otherwise one download per file. The limits count source files only. ([`31d7324`](https://github.com/kashu9313161/EvidenceLoop/commit/31d7324))
+- **Issues cited lines that didn't prove them.** The swallowed-exception rule flagged `except Exception: pass` blocks that were deliberate fallbacks, where the code checked the variable straight afterwards. And an issue showed only its flagged line, which on its own proved nothing. Now deliberate fallbacks aren't flagged, short ranges are shown with three lines either side, and imports used only for type hints or only in docs and examples no longer count as dependencies. ([`a98b670`](https://github.com/kashu9313161/EvidenceLoop/commit/a98b670), [`6cc0bba`](https://github.com/kashu9313161/EvidenceLoop/commit/6cc0bba))
+- **UTF-16 manifests and CRLF line endings.** `pip freeze > requirements.txt` in Windows PowerShell writes UTF-16; one of my own repositories has such a file, and read as UTF-8 it is garbage. Text is now decoded by its byte-order mark, and a UTF-16 manifest is reported as an issue, because GitHub's dependency graph and many CI steps can't read it. Git on Windows rewrites line endings to CRLF: the sparse checkout turns that off so files match the sizes the preflight checked, and `.gitattributes` keeps LF endings for the files the Docker image reads. ([`31d7324`](https://github.com/kashu9313161/EvidenceLoop/commit/31d7324), [`30cb506`](https://github.com/kashu9313161/EvidenceLoop/commit/30cb506))
+- **The model can invent citations.** Ask's answering model cites numbered evidence ids, and nothing stops it citing one it was never sent. Every citation is now checked before any evaluator sees it: the id must exist, the file must be in the snapshot, the lines must be in range, and the text must still hash to what was sent. A test feeds in a claim citing `E99` and checks it is rejected without being judged. ([`cf53de2`](https://github.com/kashu9313161/EvidenceLoop/commit/cf53de2))
+- **CI wasn't testing the code I was writing.** CI ran only on pushes to `main`, so the whole V2 branch went untested and a lint error sat there unnoticed. It now runs on every push and pull request, and also builds and starts the Docker image. ([`a37b635`](https://github.com/kashu9313161/EvidenceLoop/commit/a37b635))
 
 ## Quick start
+
+**Local** (Python 3.11+, Node 20+):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"              # or ".[ai]" to use it with Claude/Jev, or "." for no AI SDKs
-cd web && npm install && npm run build && cd ..   # needs Node 20 or newer
+pip install -e ".[dev]"              # or "." for no AI SDKs
+cd web && npm install && npm run build && cd ..
 python -m cli.main serve             # then open http://127.0.0.1:8000
 ```
 
-Checks: `ruff check .`, `pytest -q` (offline), `npm test` and `npm run build` in `web/`.
+Or from the command line: `python -m cli.main analyze pallets/itsdangerous` (add `--commit <sha>` to pin a commit).
 
-Analyses are kept in `data/` in the project (the database and the extracted repositories). Set
-`EL_DATA_DIR` to keep them somewhere else. Remove a repository from the home page's list to delete
-its analysis, explanations and questions from this computer; nothing on GitHub changes.
-
-Use `127.0.0.1` rather than `localhost`: on Windows `localhost` tries IPv6 first and adds a
-noticeable delay to every request. The server only answers on this machine. Without a token,
-GitHub allows 60 API requests an hour (about 30 analyses); set a `GITHUB_TOKEN` environment
-variable to raise that to 5,000.
-
-## Run with Docker
-
-One command builds the web app and the server and starts them (Docker with Compose v2):
+**Docker** (Compose v2):
 
 ```bash
 cp .env.example .env        # optional: add an AI key or GITHUB_TOKEN; never commit .env
 docker compose up --build   # then open http://127.0.0.1:8000
 ```
 
-Analyses are kept in the `evidenceloop-data` volume, so they survive `docker compose down` and
-rebuilds (`docker compose down -v` deletes them). The port is published on 127.0.0.1 only. The
-server runs as an unprivileged user; `git` is in the image for the sparse checkout of large
-repositories, and nothing from an analysed repository is ever run. `/api/health` reports the
-version, the commit (`GIT_SHA=$(git rev-parse HEAD) docker compose build`), whether AI is on and,
-in demo mode, the budget left.
+Analyses are kept in `data/` (in Docker, the `evidenceloop-data` volume); set `EL_DATA_DIR` to move them. Use `127.0.0.1` rather than `localhost`: on Windows `localhost` tries IPv6 first and slows every request. Without a token GitHub allows 60 API requests an hour (about 30 analyses); a `GITHUB_TOKEN` raises that to 5,000. A public demo mode (`EL_DEMO=1`, with a daily AI budget and rate limits) and a Render blueprint are described in [docs/DEPLOY.md](docs/DEPLOY.md).
 
-To try demo mode locally, set `EL_DEMO=1` in `.env` and run `docker compose up` again.
-
-## Deploy
-
-`EL_DEMO=1` makes a deployment safe to leave on a public URL, where anyone could otherwise spend
-your AI key, fill the disk or delete what others are reading:
-
-- At startup the benchmark's three pinned snapshots (itsdangerous, minbpe and fastapi; see
-  `evaluation/benchmark/README.md`) are analysed in the background if they aren't yet, so there
-  is something to browse at once. Only the first start on an empty disk waits for them (a few
-  minutes; `/api/health` shows each one's state).
-- New analyses: at most 500 source files, 3 an hour from one address, no "most important files"
-  (scope `*`) and no uploads.
-- Ask and file and function explanations share one daily budget at list prices,
-  `EL_DEMO_DAILY_USD` (default 1.00). Once it is spent, AI is off until midnight UTC with a
-  message saying so; lookups, the map and the code facts keep working. Explanations aren't
-  written in the background, and only models with a known price are used.
-- Remove and sign-in are off, and every page shows the banner "Public demo: AI answers share a
-  small daily budget. Run it locally for full use."
-
-**Render.** Fork the repository, then in the Render dashboard choose **New > Blueprint** and
-pick the fork: `render.yaml` describes one Docker web service with a 5 GB persistent disk on
-`/app/data`, health checks on `/api/health`, and asks for `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`
-(and optionally `GITHUB_TOKEN`). Render's public host name is allowed automatically
-(`RENDER_EXTERNAL_HOSTNAME`), and `/api/health` shows the deployed commit.
-
-- **Disk.** A persistent disk needs a paid instance type (the Blueprint's default, the smallest
-  one). On the free type (`plan: free`, delete the `disk:` block) the files are lost whenever
-  the service sleeps or restarts: the three snapshots are fetched and analysed again on each
-  start, and the day's AI spending is forgotten, so the daily budget can be handed out again
-  after each restart.
-- **Sleep and cold start.** A free service sleeps after 15 minutes without requests. The next
-  visitor waits about a minute while Render starts it (Render shows a loading page), and
-  without a disk the snapshots take a few more minutes to come back. Paid instances don't sleep.
-- **Visitor addresses.** The per-address limit reads the visitor from `X-Forwarded-For`
-  (`EL_TRUSTED_PROXY_HOPS=1`: the last address Render's proxy added). Render doesn't document
-  its proxy's headers, so check after the first deploy that the limit counts visitors
-  separately. If your proxy sets a header with the visitor's address, name it in
-  `EL_CLIENT_IP_HEADER` instead.
-
-Anywhere else, run the image with `EL_DEMO=1`, a volume on `/app/data`, and
-`EVIDENCELOOP_ALLOWED_HOSTS` set to the public host name (comma-separated for several).
+Checks: `ruff check .`, `pytest -q` (offline), and `npm test` and `npm run build` in `web/`.
 
 ## AI features (optional)
 
-File explanations and open questions in Ask use a language model. Set one key before `serve`;
-without one, everything else (lookups included) works the same.
+Everything above works without AI, lookups included. With a `GEMINI_API_KEY` (free tier) or an `ANTHROPIC_API_KEY`, EvidenceLoop also:
 
-| Provider | Key | Default model | Cost |
-|---|---|---|---|
-| Google Gemini | `GEMINI_API_KEY` (from Google AI Studio) | `gemini-3.5-flash-lite` | Free tier with daily limits |
-| Anthropic Claude | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` | Prepaid credits, about $0.001 per file |
+- explains what each file and function does, with the parts it names checked against the real code;
+- answers open questions in Ask with claims that are checked, then scored by an evaluator: an LLM judge, or TypeSafe's Jev with `EL_EVALUATOR=jev`.
 
-If both keys are set, Claude is used unless `EL_PROVIDER=gemini`. `EL_MODEL_EXPLAIN` changes the
-model. On Gemini's free tier, Google may use what is sent to improve its products; its paid tier
-does not.
+| Provider | Key | Default model |
+|---|---|---|
+| Google Gemini | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` |
+| Anthropic Claude | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` |
 
-After an analysis the 10 most important files are explained in the background; any other file
-is explained the first time it is opened. Each file's code (trimmed when large, with likely
-secrets removed) and its facts are sent to the provider; "What was sent" under each explanation
-says exactly what. Explanations are cached until the file changes.
+One question is capped at 60,000 tokens and $0.05 at list prices (`EL_MAX_TOKENS_PER_ASK`, `EL_MAX_COST_PER_ASK`). A claim is verified when its citations check out and the evaluator scores support at least 0.80, sufficiency at least 0.70 and contradiction under 0.50 (`EL_T_SUPPORT`, `EL_T_SUFFICIENCY`, `EL_T_CONTRADICTION`); Gate A will calibrate these thresholds. `EL_PROVIDER`, `EL_MODEL_EXPLAIN`, `EL_MODEL_ASK` and `EL_MODEL_JUDGE` choose the provider and models. On Gemini's free tier, Google may use what is sent to improve its products.
 
-An open question sends the question and up to 12 numbered pieces of code (`EL_MAX_EVIDENCE_ITEMS`)
-to the answering model, then each claim and the code it cites to a judging model. One question
-is capped at 60,000 tokens and $0.05 at list prices (`EL_MAX_TOKENS_PER_ASK`,
-`EL_MAX_COST_PER_ASK`). A claim is verified when its citations are real and unchanged, and the
-judge scores support at least 0.80, sufficiency at least 0.70 and contradiction under 0.50
-(`EL_T_SUPPORT`, `EL_T_SUFFICIENCY`, `EL_T_CONTRADICTION`). These thresholds aren't calibrated yet.
-`EL_MODEL_ASK` and `EL_MODEL_JUDGE` choose the models. Every call to a provider, with the exact
-prompt, is logged in the `provider_sends` table.
+## Safety and privacy
 
-The judge can be TypeSafe's Jev instead of the LLM: set `EL_EVALUATOR=jev` and
-`TYPESAFE_API_KEY` (`EL_JEV_VERSION` pins `jev-1.13.0` or `jev-1.14.0`; default `jev-1.14.0`). Which
-one should be the default, and at what thresholds, is decided by Gate A: label the cases in
-`evaluation/gate_a/candidates.yaml`, then run `python -m evaluation.gate_a.run`. See
-[docs/decisions/gate-a.md](docs/decisions/gate-a.md).
+- **The repository is never run.** Code is parsed, never executed; dependencies are never installed.
+- **Decide first, then fetch.** Paths are classified before any content is downloaded. ZIPs are listed before anything is extracted, with checks for path traversal, zip bombs, encryption and duplicates. The `git` checkout runs with symlinks, hooks, submodules, LFS and local transports turned off.
+- **What leaves your machine is logged.** Without an AI key, nothing does. With one, only the file or the numbered excerpts being asked about are sent, with likely secrets removed. Every call is logged with its exact prompt in the `provider_sends` table, and "What was sent" shows it in the app.
+- **Local by default.** The server answers only on 127.0.0.1 and refuses other host names and cross-site requests. A `GITHUB_TOKEN` is sent only to api.github.com. Removing a repository deletes its analysis, explanations and questions.
 
-## Learn more
-
-- [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md): how it works, concepts, safety, adding a rule.
-- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md): what's built and what comes next.
+How it works in more detail: [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md). What's built and what's next: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
 ## License
 

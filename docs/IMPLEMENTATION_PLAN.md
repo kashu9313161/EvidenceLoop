@@ -1,7 +1,7 @@
 # EvidenceLoop V2: plan
 
-**Version 2.0, November 18, 2026.** Replaces the V1 plan (v1.1). For how the product works today, see
-[PROJECT_GUIDE.md](PROJECT_GUIDE.md).
+**Version 2.1, December 8, 2026.** First written November 18 as V2.0; replaces the V1 plan (v1.1). Section 3 is
+what is built, section 4 what is left. For how the product works today, see [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
 
 ## 1. Why V1 was replaced
 
@@ -25,7 +25,9 @@ matters: a new user could not tell what to do or what they had learned.
 5. **Never run the repository's code.**
 6. **No placeholder screens.** A feature appears when it works.
 
-## 3. What is built (V2.0, delivered November 18)
+## 3. What is built
+
+### The workspace (V2.0, November 18)
 
 ### Experience
 
@@ -60,8 +62,24 @@ dependencies and flagged the report builder as too complex (since refactored).
 ### Interfaces and quality
 
 - `api/main.py`: analysis jobs with live progress, report, file view, search; serves the built web app.
-- `cli/main.py`: `serve`, `analyze`, `report`, `list`, `coverage`.
-- 106 tests, all offline; `ruff` clean. Moved project folders keep working (snapshot paths are re-resolved).
+- `cli/main.py`: `serve`, `analyze` (with `--commit` and `--scope`), `report`, `list`, `coverage`.
+- 515 Python tests, all offline, plus the web app's node tests; `ruff` clean. CI runs them on every push and
+  pull request (Ubuntu and Windows, Python 3.11 and 3.12), builds the web app, and builds and starts the Docker
+  image. Moved project folders keep working (snapshot paths are re-resolved).
+
+### Added since (November 18 to December 7)
+
+| Area | What it does |
+|---|---|
+| Big repositories | A GitHub preflight lists the tree and classifies every path before anything is downloaded; only source is fetched (zipball under 100 MB, else a hardened sparse git checkout, else per-file downloads). Limits count source files only (5,000 files, 250 MB by default; ceilings 20,000 and 500 MB). Over them the person picks a folder or the most important files, and coverage says "analysed N of M source files". Big snapshots are parsed in a process pool. ZIP and folder uploads go through the same rules. |
+| Pinned commits | `analyze owner/repo --commit <sha>`, `/commit/<sha>` URLs and SHA permalinks analyse that exact commit, after GitHub confirms it is in the default branch's history. |
+| Function cards | A Python call graph resolved through imports, and a card per function answering five questions (what it is for, what goes in, what happens, what comes out, why) from the code, the call graph and call sites. With an AI key the answers are written by the model, checked and cached. File explanations use the same five questions. |
+| Ask | One box (Ctrl K) and a chat panel. Lookups are answered from the index with no AI. Open questions get claims citing numbered evidence; each citation is checked (id, path, line range, text hash), then an evaluator (LLM judge, or Jev with `EL_EVALUATOR=jev`) scores it: verified, not enough evidence, or rejected. Per-question token and cost caps; every provider call logged with its prompt; past questions kept per repository; "Show in map" lights the cited files. |
+| AI providers | Anthropic and Google Gemini behind one interface, chosen by key or `EL_PROVIDER`, with per-job models. |
+| Gate A tooling | 50 drafted cases in `evaluation/gate_a/candidates.yaml`, verify and label-sheet tools, and a runner scoring the LLM judge, Jev 1.13 and Jev 1.14. See [decisions/gate-a.md](decisions/gate-a.md). |
+| Benchmark harness | 45 questions over 3 pinned repositories (itsdangerous, minbpe, fastapi). Configurations A0 (plain LLM), A (no graph), B (full evidence) and C (B plus verification); metrics for fact coverage graded by a second model, citation precision and recall, unsupported claims, latency, tokens and cost, and the zero-AI share of lookups. Spend cap, resume, cost estimate before anything is sent, and `--compare` between runs. See `evaluation/benchmark/README.md`. |
+| Docker and deploy | A multi-stage image (web build, then Python), `docker-compose.yml`, `/api/health`, and a Render blueprint. `EL_DEMO=1` makes a public demo safe: seeded snapshots, per-address limits, a daily AI budget, and Remove and sign-in turned off. See [DEPLOY.md](DEPLOY.md). |
+| Accounts | Optional sign-in (`AUTH_ENABLED`) with GitHub tokens encrypted at rest; a repositories menu and page. |
 
 ## 4. What comes next
 
@@ -85,54 +103,68 @@ The original EvidenceLoop idea, now on solid ground: the graph and index already
 Done when a lookup answers with no LLM call, an analytical question returns verified claims with correct
 citations, and a fabricated citation is rejected.
 
-**Status (Nov 19): steps 2–5 built; Gate A tooling built, not yet run.** `JevEvaluator` (typesafe-sdk, pinned
-version, small state, Retry-After retries) sits behind the same `Evaluator` protocol as the LLM judge, selectable with
-`EL_EVALUATOR=jev`. `evaluation/gate_a/run.py` scores the LLM judge, Jev 1.13 and Jev 1.14 against labelled cases.
-Waiting on: human labels for the 60 drafted cases and a TypeSafe key. Thresholds stay uncalibrated until then; see
-`docs/decisions/gate-a.md`. Still to do after Gate A: tuning evidence ranking against it.
+**Status (Dec 8): steps 2–5 built; Gate A built and tested offline, not yet run.** `JevEvaluator` (typesafe-sdk,
+pinned version, small state, Retry-After retries) sits behind the same `Evaluator` protocol as the LLM judge,
+selectable with `EL_EVALUATOR=jev`. `evaluation/gate_a/run.py` scores the LLM judge, Jev 1.13 and Jev 1.14.
+Waiting on: human labels for the 50 cases and a TypeSafe key. Thresholds stay uncalibrated until then. Still to do
+after Gate A: move the thresholds to the calibrated values, and tune evidence ranking against the benchmark.
 
-### M4. Deeper facts (Dec 3 – Dec 12)
+### M4. Deeper facts
 
-- Function-level call graph (resolved through imports; dynamic calls marked unresolved) so the details panel shows
-  callers and callees, and Impact works per function.
+**Status (Dec 8): the function call graph is built (Python), shown on function cards; the rest is open.** Big
+repositories are handled at ingestion (preflight and scope) rather than by aggregating the map.
+
+- ~~Function-level call graph~~ (built for Python). Still to do: Impact per function, and calls in JS/TS.
 - Real JS/TS parsing (tree-sitter) instead of regular expressions.
 - Scanners behind one adapter: Bandit, OSV (dependency vulnerabilities, names and versions only), Gitleaks if
   installed. Each reported as "not run" when unavailable.
 - Change hotspots from commit history via the GitHub API (needs a token; "not run" otherwise).
 - Large repositories: folder aggregation with expand-in-place above ~400 files or ~1,500 links.
 
-### M5. AI explanations on top of the facts (Dec 13 – Dec 19)
+### M5. AI explanations on top of the facts
 
-Started early (Nov 18): "What is this file?" explanations with checked key parts, cached by content, plus the provider
-layer Ask will reuse. Still to do here:
+**Status (Dec 8): file and function explanations are built** (five questions each, key parts checked against the
+code, cached by content, prompt version and model), on the provider layer Ask uses. Still to do:
 
 - LLM-written summaries for areas, key files and flows, generated from the deterministic facts, cached per commit,
   and shown with the facts they rest on. Clearly labelled as generated.
 - "Explain this flow" and "Explain this issue in this codebase" buttons.
 
-### M6. Obsidian vault export (Dec 20 – Dec 24)
+### M6. Obsidian vault export (not started)
 
 - One exporter over the same report: a note per code file with wikilinks matching the map's links, area notes,
   issue notes, a coverage note, `graph.json` colour groups matching the app's area colours.
 - Parity test: exported node and link IDs equal the app's.
 
-### M7. Review: recommendations that hold up (Dec 26 – Jan 2)
+### M7. Review: recommendations that hold up (not started)
 
 - LLM-proposed findings seeded by the deterministic issues and graph signals, each verified like Ask claims.
 - Suggested change, alternative, regression risk and tests to write; unverified findings shown as "possible".
 
-### M8. Benchmark (Jan 3 – Jan 9)
+### M8. Benchmark
 
-- Five repositories, ~20 labelled questions each, plus blind-labelled top-10 findings.
-- Configurations: A0 plain LLM with the repository text; A full-text; B + graph; C + evaluator (Jev or LLM judge);
-  D everything. Metrics: answer correctness, citation precision/recall, unsupported claims, review precision, cost,
-  latency. Results go in the README, whatever they are.
+**Status (Dec 8): the harness is built, narrowed to Ask.** Three pinned repositories with 15 questions each
+(5 lookups, 6 how-it-works, 4 change-impact), configurations A0, A, B and C, and the metrics in section 3. Not yet
+run: the questions are drafted but not all reviewed, and runs against real models wait for that. Results go in the
+README, whatever they are.
 
-### M9. Package and show (Jan 10 – Jan 16)
+- Still to do: review the 45 questions, run all four configurations, publish the results.
+- Dropped for now: two more repositories, configuration D, and review precision (it depends on M7).
 
-- Docker image; `evidenceloop serve` as the one command.
-- Static gallery: export the workspace for 3–5 public repositories as a site anyone can browse without installing.
-- Demo video.
+### M9. Package and show
+
+**Status (Dec 8): the Docker image, Compose file, demo mode and Render blueprint are built.** CI builds and starts
+the image.
+
+- Still to do: deploy the public demo, a static gallery (the workspace for 3–5 public repositories as a site anyone
+  can browse without installing), and a demo video.
+
+### What's left, in order
+
+1. Label the 50 Gate A cases, run Gate A, and set the default evaluator and thresholds from it.
+2. Review the 45 benchmark questions, run A0, A, B and C, and put the results in the README.
+3. Deploy the public demo.
+4. M4's remaining facts (JS/TS parsing, scanners, hotspots), M5's summaries, then M6, M7 and the gallery.
 
 ## 5. Kill and narrow criteria
 
@@ -155,6 +187,6 @@ layer Ask will reuse. Still to do here:
 
 ## 7. Inputs needed
 
-- TypeSafe Jev docs and API key by **November 24** (Gate A).
-- An Anthropic API key for M3 live runs (tests stay offline).
+- A TypeSafe Jev API key for the Gate A Jev runs.
+- A Gemini or Anthropic API key for Gate A's LLM judge and the benchmark runs (tests stay offline).
 - Optional GitHub token for higher rate limits and history hotspots.
